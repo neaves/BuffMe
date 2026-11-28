@@ -14,11 +14,33 @@ local function IsPartyUnit(unit)
     return false
 end
 
+-- CONFIRMED (2026-11-28, in-game error, NOT during combat -- a separate restriction
+-- from the combat-only aura-read wall elsewhere in this addon): UnitExists/
+-- UnitIsDeadOrGhost/UnitInRange can return a Secret Value boolean for a non-party unit
+-- token like "target", even one GetCandidateUnits() already validated as a friendly
+-- player -- "attempt to perform boolean test on a secret boolean value" when used
+-- directly in an `and`/`if` chain, or even compared with `==`. Every raw call below is
+-- routed through BuffMe_SafeBool (defined in BuffMe.lua, used globally the same way
+-- BuffMe_UnitBuffCompat is) first, which converts an unreadable secret result to nil
+-- before it's ever tested, rather than guarding only the final `if`.
 local function IsUnitInRange(unit)
     if unit == "player" then return true end
-    local inRange = UnitInRange(unit)
+    local inRange = BuffMe_SafeBool(UnitInRange(unit))
     if inRange == nil and unit == "target" then return true end
     return inRange
+end
+
+-- Treats an unresolvable secret result as "exclude this candidate" (conservative --
+-- better to silently skip a buffable target than guess at state we can't actually
+-- read). "player"/partyN tokens are not expected to ever hit this, but guarded anyway
+-- since it's free insurance.
+local function IsUsableCandidate(unit)
+    local exists = BuffMe_SafeBool(UnitExists(unit))
+    if not exists then return false end
+    local dead = BuffMe_SafeBool(UnitIsDeadOrGhost(unit))
+    if dead == nil or dead then return false end
+    local inRange = BuffMe_SafeBool(IsUnitInRange(unit))
+    return inRange == true
 end
 
 -- Build the live candidate unit list: party members + current friendly non-party target.
@@ -34,15 +56,24 @@ local function GetCandidateUnits()
             units[#units + 1] = u
         end
     end
+    -- "target" validation chain, SafeBool-guarded throughout (see IsUsableCandidate's
+    -- comment above): any of these can return a Secret Value for a non-party unit
+    -- token, confirmed in-game even for an otherwise-legitimate friendly player target.
+    -- A secret/unreadable result excludes "target" from candidacy -- conservative, same
+    -- reasoning as IsUsableCandidate.
+    local targetExists  = BuffMe_SafeBool(UnitExists("target"))
+    local targetIsPlayer = targetExists and BuffMe_SafeBool(UnitIsPlayer("target"))
+    local targetIsFriend = targetIsPlayer and BuffMe_SafeBool(UnitIsFriend("player", "target"))
+    local targetCanAttack = targetIsFriend and BuffMe_SafeBool(UnitCanAttack("player", "target"))
     if not InCombatLockdown()
-       and UnitExists("target")
-       and UnitIsPlayer("target")
-       and UnitIsFriend("player", "target")
-       and not UnitCanAttack("player", "target")
+       and targetExists
+       and targetIsPlayer
+       and targetIsFriend
+       and targetCanAttack == false
        and not BuffMe_IsTrivialTarget("target") then
         local alreadyIn = false
         for _, u in ipairs(PARTY_UNITS) do
-            if UnitExists(u) and UnitIsUnit("target", u) then
+            if UnitExists(u) and BuffMe_SafeBool(UnitIsUnit("target", u)) then
                 alreadyIn = true
                 break
             end
@@ -74,11 +105,11 @@ local function ScanPartyAuras()
     local candidates = GetCandidateUnits()
     local auraMap = {}
     for _, unit in ipairs(candidates) do
-        if UnitExists(unit) then
+        if BuffMe_SafeBool(UnitExists(unit)) then
             auraMap[unit] = {}
             local i = 1
             while true do
-                local buffName, _, _, _, _, _, _, casterUnit = UnitBuff(unit, i)
+                local buffName, _, _, _, _, _, _, casterUnit = BuffMe_UnitBuffCompat(unit, i)
                 if not buffName then break end
                 local normalName = BuffMe_NormalizeName(buffName)
                 local typeGroup = BuffMeCharDB.auraToTypeGroup[normalName]
@@ -114,8 +145,8 @@ local function ScanPartyAuras()
             -- check GetTrackingInfo to inject active tracking into the aura map so the
             -- optimizer doesn't see them as perpetually missing.
             if unit == "player" then
-                for j = 1, GetNumTrackingTypes() do
-                    local trackName, _, isActive = GetTrackingInfo(j)
+                for j = 1, BuffMe_GetNumTrackingTypesCompat() do
+                    local trackName, _, isActive = BuffMe_GetTrackingInfoCompat(j)
                     if isActive and trackName and BuffMeCharDB.nameToKey[trackName] then
                         local normalName = BuffMe_NormalizeName(trackName)
                         if not auraMap[unit][normalName] then
@@ -253,7 +284,7 @@ function BuffMe_GetNextCast()
     local bestSpellId, bestUnit, bestPriority = nil, nil, -1
 
     for _, unit in ipairs(candidates) do
-        if UnitExists(unit) and not UnitIsDeadOrGhost(unit) and IsUnitInRange(unit) then
+        if IsUsableCandidate(unit) then
             if unit == "target" then
                 local n = UnitName("target") or "?"
                 local coveredCount = 0
@@ -371,7 +402,9 @@ end
 -- independently of the full party-queue logic in BuffMe_GetNextCast.
 function BuffMe_GetBestCastForUnit(unit)
     if not BuffMeCharDB then return nil, nil end
-    if not UnitExists(unit) or UnitIsDeadOrGhost(unit) then return nil, nil end
+    -- `unit` is caller-supplied (e.g. "mouseover" from Clique) and arbitrary, same
+    -- SafeBool-guarded treatment as IsUsableCandidate above.
+    if not BuffMe_SafeBool(UnitExists(unit)) or BuffMe_SafeBool(UnitIsDeadOrGhost(unit)) ~= false then return nil, nil end
 
     local effectSigByNorm = {}
     for sig, egEntry in pairs(BuffMeCharDB.effectGroups) do
@@ -386,7 +419,7 @@ function BuffMe_GetBestCastForUnit(unit)
     local unitPlayerAuras = {}   -- normalName set for player-cast buffs (targetGroup check)
     local i = 1
     while true do
-        local buffName, _, _, _, _, _, _, casterUnit = UnitBuff(unit, i)
+        local buffName, _, _, _, _, _, _, casterUnit = BuffMe_UnitBuffCompat(unit, i)
         if not buffName then break end
         local normalName = BuffMe_NormalizeName(buffName)
         local typeGroup  = BuffMeCharDB.auraToTypeGroup[normalName] or normalName
@@ -406,7 +439,7 @@ function BuffMe_GetBestCastForUnit(unit)
     local playerAuras = {}
     i = 1
     while true do
-        local buffName, _, _, _, _, _, _, casterUnit = UnitBuff("player", i)
+        local buffName, _, _, _, _, _, _, casterUnit = BuffMe_UnitBuffCompat("player", i)
         if not buffName then break end
         playerAuras[BuffMe_NormalizeName(buffName)] = { caster = casterUnit }
         i = i + 1
@@ -462,7 +495,7 @@ function BuffMe_CountMissingBuffs()
     local globallyCoveredTG  = GetGloballyCoveredTypeGroups(auraMap, candidates)
 
     for _, unit in ipairs(candidates) do
-        if UnitExists(unit) and not UnitIsDeadOrGhost(unit) and IsUnitInRange(unit) then
+        if IsUsableCandidate(unit) then
             local unitAuras = auraMap[unit] or {}
             local coveredTG   = {}
             local coveredSigs = {}

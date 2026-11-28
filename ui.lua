@@ -27,7 +27,12 @@ container:SetPoint("BOTTOM", UIParent, "CENTER", 0, -215)
 
 -- ── Title tab (alpha 0; fades in on hover — mirrors StopwatchTabFrame) ────────
 
-local titleTab = CreateFrame("Frame", "BuffMeTitleTab", container)
+-- "BackdropTemplate" is required on this client -- SetBackdrop/SetBackdropColor/
+-- SetBackdropBorderColor moved off the base Frame API into BackdropTemplateMixin years
+-- before this client existed; a plain CreateFrame("Frame", ...) has no SetBackdrop
+-- method at all (confirmed in-game: "attempt to call a nil value" at the SetBackdrop
+-- call site, not at frame creation -- the frame exists, the method just isn't there).
+local titleTab = CreateFrame("Frame", "BuffMeTitleTab", container, "BackdropTemplate")
 titleTab:SetHeight(TITLE_HEIGHT)
 titleTab:SetPoint("TOPLEFT",  container, "TOPLEFT",  0, 0)
 titleTab:SetPoint("TOPRIGHT", container, "TOPRIGHT", 0, 0)
@@ -97,7 +102,7 @@ local pendingUnit     = nil
 local lastLayoutState = nil   -- cached (showTarget*2 + showSpell) to skip redundant layout work
 
 local function CreatePreviewIcon(name)
-    local f = CreateFrame("Frame", name, container)
+    local f = CreateFrame("Frame", name, container, "BackdropTemplate")
     f:SetSize(28, 28)
     f:SetBackdrop({
         bgFile   = "Interface\\Buttons\\WHITE8x8",
@@ -120,7 +125,7 @@ end
 local targetIcon, targetPortrait = CreatePreviewIcon("BuffMeTargetIcon")
 targetIcon:SetPoint("BOTTOMLEFT", container, "BOTTOMLEFT", 2, 1)
 targetIcon:SetScript("OnEnter", function(self)
-    if not pendingUnit or not UnitExists(pendingUnit) then return end
+    if not pendingUnit or not BuffMe_SafeBool(UnitExists(pendingUnit)) then return end
     GameTooltip:SetOwner(self, "ANCHOR_TOP")
     GameTooltip:SetUnit(pendingUnit)
     GameTooltip:Show()
@@ -220,7 +225,7 @@ mainButton:HookScript("OnEnter", function(self)
     if not pendingSpellId or not pendingUnit then return end
     local spellName
     if type(pendingSpellId) == "number" then
-        spellName = GetSpellInfo(pendingSpellId)
+        spellName = BuffMe_GetSpellInfoCompat(pendingSpellId)
     else
         local entry = BuffMe_GetSpell(pendingSpellId)
         if entry then spellName = entry.name end
@@ -275,7 +280,7 @@ end)
 
 -- ── Expanded party panel ──────────────────────────────────────────────────────
 
-local panel = CreateFrame("Frame", "BuffMePanel", UIParent)
+local panel = CreateFrame("Frame", "BuffMePanel", UIParent, "BackdropTemplate")
 panel:SetWidth(PANEL_WIDTH)
 panel:SetPoint("BOTTOM", container, "TOP", 0, 4)
 panel:Hide()
@@ -316,6 +321,12 @@ end
 
 function BuffMe_UpdateBadge()
     if not BuffMeCharDB then return end
+    -- Entirely idle during combat by design (see BuffMe.lua's UNIT_AURA handler) --
+    -- BuffMe_CountMissingBuffs reads buffs via the same compat shim that hits this
+    -- client's combat-time Secret Value wall, and the button is already disabled/
+    -- showing "In Combat" via SetCombatState, so there's nothing useful to compute
+    -- here anyway. Leaves the badge/button exactly as SetCombatState already set them.
+    if inCombat then return end
     local count = BuffMe_CountMissingBuffs()
     lastBadgeCount = count
     if count > 0 then
@@ -374,6 +385,14 @@ function BuffMe_UpdatePreviewIcons()
         spellIcon:Hide()
         return
     end
+    -- Entirely idle during combat by design — BuffMe_GetNextCast ultimately reads
+    -- buffs via the same compat shim BuffMe_UpdateBadge is guarded against above, and
+    -- there's no pending cast to preview anyway while the button itself is disabled.
+    if inCombat then
+        targetIcon:Hide()
+        spellIcon:Hide()
+        return
+    end
 
     local showT = BuffMeDB.showTargetIcon ~= false
     local showS = BuffMeDB.showSpellIcon  ~= false
@@ -382,7 +401,7 @@ function BuffMe_UpdatePreviewIcons()
     pendingSpellId = spellId
     pendingUnit    = unit
 
-    if spellId and unit and UnitExists(unit) then
+    if spellId and unit and BuffMe_SafeBool(UnitExists(unit)) then
         if showT then
             SetPortraitTexture(targetPortrait, unit)
             targetIcon:Show()
@@ -390,10 +409,10 @@ function BuffMe_UpdatePreviewIcons()
         if showS then
             local _, _, icon
             if type(spellId) == "number" then
-                _, _, icon = GetSpellInfo(spellId)
+                _, _, icon = BuffMe_GetSpellInfoCompat(spellId)
             else
                 local entry = BuffMe_GetSpell(spellId)
-                if entry then _, _, icon = GetSpellInfo(entry.name) end
+                if entry then _, _, icon = BuffMe_GetSpellInfoCompat(entry.name) end
             end
             if icon then
                 spellTexture:SetTexture(icon)
@@ -411,6 +430,11 @@ end
 
 function BuffMe_RefreshPanel()
     if not panel:IsShown() or not BuffMeCharDB then return end
+    -- Entirely idle during combat by design — this panel reads every party member's
+    -- buffs directly via BuffMe_UnitBuffCompat, the same call this client blocks as a
+    -- Secret Value while in combat. Leaves whatever the panel last showed pre-combat
+    -- on screen rather than erroring or showing a stale/partial refresh mid-fight.
+    if inCombat then return end
 
     local providers = BuffMe_GetProviderTypeGroups()
     local rowIdx    = 0
@@ -424,7 +448,7 @@ function BuffMe_RefreshPanel()
             local unitAuras = {}
             local i = 1
             while true do
-                local buffName = UnitBuff(unit, i)
+                local buffName = BuffMe_UnitBuffCompat(unit, i)
                 if not buffName then break end
                 local normalName = BuffMe_NormalizeName(buffName)
                 local typeGroup  = BuffMeCharDB.auraToTypeGroup[normalName] or normalName
@@ -528,7 +552,7 @@ hoverButton:SetScript("PreClick", function(self, mouseButton, down)
         self:SetAttribute("type", "")
         return
     end
-    if not UnitExists("mouseover") or not UnitIsFriend("player", "mouseover") then
+    if not BuffMe_SafeBool(UnitExists("mouseover")) or not BuffMe_SafeBool(UnitIsFriend("player", "mouseover")) then
         self:SetAttribute("type", "")
         return
     end
@@ -539,7 +563,7 @@ hoverButton:SetScript("PreClick", function(self, mouseButton, down)
     end
     local spellName
     if type(spellId) == "number" then
-        spellName = GetSpellInfo(spellId)
+        spellName = BuffMe_GetSpellInfoCompat(spellId)
     else
         spellName = spellEntry.name
     end

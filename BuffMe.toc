@@ -1,11 +1,12 @@
-## Interface: 30300
+## Interface: 16001
 ## Title: Buff Me
 ## Notes: Smart party buff manager. Click to apply the next needed buff. Right-click to see party status.
 ## Author:
-## Version: 1.0
+## Version: 1.1
 ## DefaultState: enabled
 ## SavedVariables: BuffMeDB
 ## SavedVariablesPerCharacter: BuffMeCharDB
+## Category-enUS: Buffs & Debuffs
 
 SpellDB.lua
 spells.lua

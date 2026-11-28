@@ -1,6 +1,31 @@
 local panel = CreateFrame("Frame", "BuffMeOptionsPanel")
 panel.name = "Buff Me"
 
+-- InterfaceOptions_AddCategory is replaced on this client by the Settings API
+-- (Settings.RegisterCanvasLayoutCategory / RegisterCanvasLayoutSubcategory +
+-- RegisterAddOnCategory), introduced with the 10.0 options-panel rebuild. Falls back to
+-- the legacy global if Settings isn't present. `panel.parent` (a name string, matching the
+-- old InterfaceOptions convention used elsewhere in this file) is resolved to the actual
+-- parent category object registered earlier in this file's load order — every sub-panel
+-- here sets `.parent = "Buff Me"`, and the main panel is always registered first.
+local categoryByName = {}
+local function BuffMe_AddOptionsCategory(optionsPanel)
+    if Settings and Settings.RegisterCanvasLayoutCategory then
+        local category
+        if optionsPanel.parent and categoryByName[optionsPanel.parent] and Settings.RegisterCanvasLayoutSubcategory then
+            category = Settings.RegisterCanvasLayoutSubcategory(categoryByName[optionsPanel.parent], optionsPanel, optionsPanel.name)
+        else
+            category = Settings.RegisterCanvasLayoutCategory(optionsPanel, optionsPanel.name)
+        end
+        if category then
+            Settings.RegisterAddOnCategory(category)
+            categoryByName[optionsPanel.name] = category
+        end
+    elseif InterfaceOptions_AddCategory then
+        InterfaceOptions_AddCategory(optionsPanel)
+    end
+end
+
 -- ── Scrollable content area ───────────────────────────────────────────────────
 -- The InterfaceOptions panel is ~546px tall; our content exceeds that, so we
 -- wrap everything in a scroll frame.
@@ -313,7 +338,7 @@ panel:SetScript("OnShow", function()
     opacitySlider:SetValue(math.floor((BuffMeDB and BuffMeDB.idleOpacity or 1.0) * 100 + 0.5))
 end)
 
-InterfaceOptions_AddCategory(panel)
+BuffMe_AddOptionsCategory(panel)
 
 -- ── Shared scroll-row pool helper ─────────────────────────────────────────────
 -- Creates Frame-based rows on demand and reuses them across refreshes.
@@ -506,7 +531,10 @@ local function RefreshGroupsPanel()
             -- Fetch rank from the API (e.g. "Rank 2"); nil or "" means unranked
             local rankStr
             if type(sp.spellId) == "number" then
-                local _, r = GetSpellInfo(sp.spellId)
+                -- Modern spell data has no "rank" concept (removed in the rank/talent
+                -- squish) — BuffMe_GetSpellInfoCompat returns nil for it; rankStr simply
+                -- stays unset on this client, which the caller already treats as "unranked".
+                local _, r = BuffMe_GetSpellInfoCompat(sp.spellId)
                 if r and r ~= "" then rankStr = r end
             end
 
@@ -1085,8 +1113,8 @@ egPanel:SetScript("OnShow", function()
     egCompactCB:SetChecked(BuffMeDB and BuffMeDB.compactEffectGroups or false)
     RefreshEffectGroupsPanel()
 end)
-InterfaceOptions_AddCategory(ignorePanel)
-InterfaceOptions_AddCategory(cmPanel)
-InterfaceOptions_AddCategory(groupsPanel)
-InterfaceOptions_AddCategory(egPanel)
-InterfaceOptions_AddCategory(diagPanel)
+BuffMe_AddOptionsCategory(ignorePanel)
+BuffMe_AddOptionsCategory(cmPanel)
+BuffMe_AddOptionsCategory(groupsPanel)
+BuffMe_AddOptionsCategory(egPanel)
+BuffMe_AddOptionsCategory(diagPanel)

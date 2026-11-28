@@ -3,6 +3,32 @@ function BuffMe_NormalizeName(name)
     return name:lower():gsub("[^%a%d]", "")
 end
 
+-- GetSpellInfo is reported removed on this client in favor of the async C_Spell namespace.
+-- Preserves the old (name, rank, icon, castTime, minRange, maxRange, spellID) tuple shape so
+-- existing call sites don't need per-site rewrites. C_Spell.GetSpellInfo returns nil until a
+-- spell's data is cached (kicks off RequestLoadSpellData for numeric IDs so a later call can
+-- succeed); every current call site uses this for the player's own already-known/recently-
+-- cast spells, which are typically cached immediately, but a nil result degrading to "treat
+-- as temporarily unknown" is the correct fallback, not an error. Modern spell data has no
+-- "rank" concept (removed in the rank/talent squish) — returns nil for it; no call site uses
+-- rank for anything but display.
+function BuffMe_GetSpellInfoCompat(idOrName)
+    if C_Spell and C_Spell.GetSpellInfo then
+        local info = C_Spell.GetSpellInfo(idOrName)
+        if not info then
+            if type(idOrName) == "number" and C_Spell.RequestLoadSpellData then
+                C_Spell.RequestLoadSpellData(idOrName)
+            end
+            return nil
+        end
+        return info.name, nil, info.iconID, info.castTime, info.minRange, info.maxRange, info.spellID
+    end
+    if type(GetSpellInfo) == "function" then
+        return GetSpellInfo(idOrName)
+    end
+    return nil
+end
+
 -- Learn Mode (config: BuffMeDB.learnMode, default ON) gates whether BuffMe auto-registers
 -- NEW spells/typeGroups/effectGroups beyond the shipped SpellDB.lua baseline. It never
 -- gates behavioral safety corrections (selfOnly/partyOnly/ineligible flags) or per-target
@@ -194,7 +220,7 @@ function BuffMe_CaptureAuraTooltip(unit, entry)
     if not UnitExists(unit) then return end
     local i = 1
     while true do
-        local buffName = UnitBuff(unit, i)
+        local buffName = BuffMe_UnitBuffCompat(unit, i)
         if not buffName then break end
         if buffName == entry.auraName then
             local sig, value, rawText = BuffMe_GetUnitBuffInfo(unit, i)
@@ -222,7 +248,9 @@ end
 function BuffMe_GetUnitBuffInfo(targetUnit, index)
     local tt = GetScanTT()
     tt:ClearLines()
-    tt:SetUnitBuff(targetUnit, index)
+    -- GameTooltip:SetUnitBuff is gone on this client; GameTooltip:SetUnitAura(unit, index,
+    -- filter) is the modern replacement (same by-index addressing, explicit filter arg).
+    tt:SetUnitAura(targetUnit, index, "HELPFUL")
     local lines = ReadScanTTLines(tt)
     return LinesToSig(lines), LinesToValue(lines), table.concat(lines, "\n")
 end
@@ -622,7 +650,7 @@ function BuffMe_RegisterSpell(spellId, spellName, auraName)
     do
         local i = 1
         while true do
-            local buffName, _, _, _, _, duration = UnitBuff("player", i)
+            local buffName, _, _, _, _, duration = BuffMe_UnitBuffCompat("player", i)
             if not buffName then break end
             if buffName == auraName then
                 if duration and duration > 0 and duration <= SHORT_BUFF_THRESHOLD then
@@ -674,8 +702,8 @@ function BuffMe_RegisterSpell(spellId, spellName, auraName)
     -- Tracking abilities (Find Herbs, Find Minerals, etc.) don't appear in UnitBuff.
     -- Detect them via GetTrackingInfo and flag them so the optimizer can use
     -- the correct API to check their active state, and only considers them for the player.
-    for i = 1, GetNumTrackingTypes() do
-        local trackName = GetTrackingInfo(i)
+    for i = 1, BuffMe_GetNumTrackingTypesCompat() do
+        local trackName = BuffMe_GetTrackingInfoCompat(i)
         if trackName == spellName then
             entry.selfOnly   = true
             entry.isTracking = true
@@ -953,12 +981,12 @@ end
 
 -- Find the buff on targetUnit most likely blocking our spell (for typeGroup/targetGroup learning)
 function BuffMe_FindBlockingBuff(targetUnit, ourSpellName)
-    if not UnitExists(targetUnit) then return nil end
+    if not BuffMe_SafeBool(UnitExists(targetUnit)) then return nil end
 
     -- Pass 1: keyword overlap (highest confidence)
     local i = 1
     while true do
-        local buffName = UnitBuff(targetUnit, i)
+        local buffName = BuffMe_UnitBuffCompat(targetUnit, i)
         if not buffName then break end
         if KeywordOverlap(ourSpellName, buffName) then
             return buffName
@@ -972,7 +1000,7 @@ function BuffMe_FindBlockingBuff(targetUnit, ourSpellName)
     if ourTG then
         i = 1
         while true do
-            local buffName = UnitBuff(targetUnit, i)
+            local buffName = BuffMe_UnitBuffCompat(targetUnit, i)
             if not buffName then break end
             local buffTG = BuffMeCharDB.auraToTypeGroup[BuffMe_NormalizeName(buffName)]
             if buffTG and buffTG == ourTG then
@@ -996,7 +1024,7 @@ function BuffMe_FindBlockingBuff(targetUnit, ourSpellName)
         if ourSig and ourSig ~= "" then
             i = 1
             while true do
-                local buffName = UnitBuff(targetUnit, i)
+                local buffName = BuffMe_UnitBuffCompat(targetUnit, i)
                 if not buffName then break end
                 local buffSig = BuffMe_GetUnitBuffInfo(targetUnit, i)
                 if BuffMe_SigsMatch(buffSig, ourSig) then
@@ -1061,17 +1089,16 @@ function BuffMe_RegisterAuraInTypeGroup(auraName, typeGroup)
     end
 end
 
--- Returns every unit token BuffMe should watch: raid1..N when in a raid (WotLK has no
--- party1-4 tokens once you're grouped as a raid), otherwise player + party1-4.
+-- Returns every unit token BuffMe should watch: raid1..N when in a raid (there are no
+-- party1-4 tokens once you're grouped as a raid, even a small one), otherwise player + party1-4.
 function BuffMe_GetTrackedUnits()
-    local raidSize = GetNumRaidMembers and GetNumRaidMembers() or 0
-    if raidSize and raidSize > 0 then
+    if IsInRaid() then
         local units = {}
-        for i = 1, raidSize do units[i] = "raid" .. i end
+        for i = 1, GetNumGroupMembers() do units[i] = "raid" .. i end
         return units
     end
     local units = { "player" }
-    for i = 1, GetNumPartyMembers() do units[#units + 1] = "party" .. i end
+    for i = 1, GetNumSubgroupMembers() do units[#units + 1] = "party" .. i end
     return units
 end
 
@@ -1118,10 +1145,10 @@ function BuffMe_ScanPartyForEffectGroups(specificUnit)
     local units = specificUnit and { specificUnit } or BuffMe_GetTrackedUnits()
 
     for _, unit in ipairs(units) do
-        if UnitExists(unit) then
+        if BuffMe_SafeBool(UnitExists(unit)) then
             local i = 1
             while true do
-                local buffName = UnitBuff(unit, i)
+                local buffName = BuffMe_UnitBuffCompat(unit, i)
                 if not buffName then break end
                 local normalName = BuffMe_NormalizeName(buffName)
                 if not knownInEG[normalName] and not scanResolved[normalName] then
@@ -1159,12 +1186,12 @@ function BuffMe_ProcessScanQueue()
         scanQueueSeen[job.unit .. "\0" .. job.normalName] = nil
         processed = processed + 1
 
-        if UnitExists(job.unit) and not knownInEG[job.normalName] then
+        if BuffMe_SafeBool(UnitExists(job.unit)) and not knownInEG[job.normalName] then
             -- Re-locate the buff's current index — it may have shifted or the aura may
             -- have expired since it was enqueued; a stale index would read the wrong buff.
             local i = 1
             while true do
-                local buffName = UnitBuff(job.unit, i)
+                local buffName = BuffMe_UnitBuffCompat(job.unit, i)
                 if not buffName then break end
                 if BuffMe_NormalizeName(buffName) == job.normalName then
                     local sig, value = BuffMe_GetUnitBuffInfo(job.unit, i)
@@ -1206,18 +1233,18 @@ function BuffMe_GetKnownBuffSpells()
             -- updated by the server on spec/talent changes. Unlike GetSpellInfo, it
             -- returns nil for spells that exist in the game database but that the player
             -- doesn't currently know — exactly what we need for spec-change filtering.
-            -- Ascension's GetNumSpellTabs() always returns 0 (custom spellbook UI), so
-            -- spellbook-scan approaches don't work here; IsSpellKnown operates at a
-            -- lower level and is populated by standard learn/unlearn server packets.
+            -- IsSpellKnown operates at a lower level than spellbook enumeration and is
+            -- populated directly by server learn/unlearn packets — robust even on clients
+            -- where spellbook-scan APIs are unreliable or have moved namespaces.
             --
             -- For synthetic keys ("__SpellName"): no numeric ID is available, so fall
-            -- back to GetSpellInfo. These are edge-case spells where CLEU never gave us
-            -- an ID; spec-awareness for them is best-effort.
+            -- back to the GetSpellInfo compat wrapper. These are edge-case spells where
+            -- no cast event ever gave us an ID; spec-awareness for them is best-effort.
             local available
             if type(key) == "number" then
                 available = IsSpellKnown(key)
             else
-                available = GetSpellInfo(entry.name) ~= nil
+                available = BuffMe_GetSpellInfoCompat(entry.name) ~= nil
             end
             if available then
                 -- IsHarmfulSpell catches quest-item abilities (e.g. "Thrown Torch") that

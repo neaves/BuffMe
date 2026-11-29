@@ -82,8 +82,12 @@ configIcon:SetPushedTexture("Interface\\Buttons\\UI-OptionsButton")
 configIcon:GetHighlightTexture():SetAlpha(0.5)
 
 configIcon:SetScript("OnClick", function()
-    InterfaceOptionsFrame_OpenToCategory("Buff Me")
-    InterfaceOptionsFrame_OpenToCategory("Buff Me")
+    -- InterfaceOptionsFrame_OpenToCategory is gone on this client (Settings API
+    -- rebuild) -- BuffMe_OpenOptions (config.lua) holds the real category object
+    -- Settings.OpenToCategory needs, which a bare name string can't provide.
+    if BuffMe_OpenOptions then
+        BuffMe_OpenOptions()
+    end
 end)
 configIcon:SetScript("OnEnter", function(self)
     GameTooltip:SetOwner(self, "ANCHOR_TOP")
@@ -155,12 +159,66 @@ end)
 
 -- ── Main button (inside container, bottom portion) ────────────────────────────
 
-local mainButton = CreateFrame("Button", "BuffMeButton", container, "SecureActionButtonTemplate,UIPanelButtonTemplate")
+-- CONFIRMED (2026-11-29): combining SecureActionButtonTemplate with a second template
+-- that defines its own OnClick (UIPanelButtonTemplate did) is a documented anti-pattern --
+-- every addon that reliably click-casts via secure attributes (Clique, WeakAuras, VuhDo)
+-- uses a bare SecureActionButtonTemplate-only frame for the actual click target. Confirmed
+-- in-game that PreClick ran and SetAttribute landed correctly (both name- and ID-based
+-- "spell" values) yet the native protected dispatch never fired, with no error either
+-- time -- pointing at the template combination itself rather than the attribute values.
+-- BackdropTemplate replaces UIPanelButtonTemplate for the border/background look;
+-- :SetText works on any bare Button regardless of template (core Button widget API).
+local mainButton = CreateFrame("Button", "BuffMeButton", container, "SecureActionButtonTemplate,BackdropTemplate")
 mainButton:SetHeight(BUTTON_HEIGHT)
 mainButton:SetWidth(90)
 mainButton:SetPoint("BOTTOMRIGHT", container, "BOTTOMRIGHT", 0, 0)
-mainButton:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+-- CONFIRMED (2026-11-29) via ForeverOneButton reference code + public Blizzard docs
+-- (Warcraft Wiki "SecureActionButtonTemplate"/"CVar ActionButtonUseKeyDown", and the
+-- WoWUIBugs tracker): since Dragonflight, the ActionButtonUseKeyDown CVar forces secure
+-- buttons to dispatch the protected action on ONE specific edge (down by default) even
+-- when both are registered -- a button registered for only the other edge (we had only
+-- "LeftButtonUp"/"RightButtonUp") never receives that dispatch at all, silently, no
+-- error. Fix: register both edges and explicitly set the per-button "useOnKeyDown"
+-- attribute (supported since 11.1.5) so this button always dispatches correctly
+-- regardless of the CVar's current value -- matches ForeverOneButton's Grid.lua exactly.
+local function GetActionButtonUseKeyDown()
+    if type(GetCVarBool) ~= "function" then return false end
+    local ok, value = pcall(GetCVarBool, "ActionButtonUseKeyDown")
+    return ok and value == true
+end
+local useKeyDown = GetActionButtonUseKeyDown()
+mainButton:RegisterForClicks("AnyDown", "AnyUp")
+mainButton:SetAttribute("useOnKeyDown", useKeyDown)
 mainButton:SetText("Buff Me!")
+
+-- Logged to SavedVariables, not just computed once at load, deliberately: ui.lua's
+-- top-level code runs BEFORE this session's real BuffMeCharDB is restored (confirmed
+-- SavedVariables-timing gotcha, see WaylaidCrateCosts' fix for the general pattern) --
+-- writing here would just get overwritten. PreClick below runs long after that, so it's
+-- the safe place to persist this proof.
+local function LogCastButtonDiagnostic(line)
+    if not BuffMeCharDB then return end
+    BuffMeCharDB.castButtonDiagnostics = BuffMeCharDB.castButtonDiagnostics or {}
+    table.insert(BuffMeCharDB.castButtonDiagnostics, date("%H:%M:%S") .. "  " .. line)
+    while #BuffMeCharDB.castButtonDiagnostics > 100 do
+        table.remove(BuffMeCharDB.castButtonDiagnostics, 1)
+    end
+end
+mainButton:SetNormalFontObject(GameFontNormal)
+mainButton:SetHighlightFontObject(GameFontHighlight)
+mainButton:SetDisabledFontObject(GameFontDisable)
+if mainButton.SetBackdrop then
+    mainButton:SetBackdrop({
+        bgFile = "Interface\\Buttons\\WHITE8X8",
+        edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+        edgeSize = 10,
+        insets = { left = 2, right = 2, top = 2, bottom = 2 },
+    })
+    mainButton:SetBackdropColor(0.1, 0.1, 0.1, 0.9)
+    mainButton:SetBackdropBorderColor(0.6, 0.6, 0.6, 1)
+end
+mainButton:SetScript("OnEnter", function(self) if self:IsEnabled() then self:SetBackdropColor(0.2, 0.2, 0.2, 0.9) end end)
+mainButton:SetScript("OnLeave", function(self) self:SetBackdropColor(0.1, 0.1, 0.1, 0.9) end)
 
 -- Badge: missing buff count (child of button so it sits at the button's corner)
 local badge = mainButton:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
@@ -255,19 +313,35 @@ end)
 -- template can cast without ever calling the restricted CastSpellByName API.
 -- PostClick handles right-click (panel) since that has no secure action.
 
+-- CONFIRMED (2026-11-29): ForeverOneButton (a confirmed-working secure-cast addon on
+-- this exact client -- Panel/Actions.lua) uses the INDEXED "type1" attribute, not the
+-- bare "type" we were using, and registers multiple click types ("AnyDown","AnyUp")
+-- same as we do (Left+Right). Bare "type" with more than one click type registered is
+-- a known ambiguous case in Blizzard's secure dispatch -- apparently tolerated as a
+-- loose fallback elsewhere but not honored on this stricter client. "spell"/"unit"
+-- stay unindexed (confirmed from the same reference: only "type" gets indexed).
 mainButton:SetScript("PreClick", function(self, mouseButton, down)
+    -- Every invocation gets logged BEFORE any early return, including the (mouseButton,
+    -- down) pair -- this is the proof that AnyDown+AnyUp registration is actually
+    -- delivering both edges now (previously only ever saw one Up-edge call per click).
+    LogCastButtonDiagnostic(("PreClick fired: mouseButton=%s down=%s useOnKeyDown=%s"):format(
+        tostring(mouseButton), tostring(down), tostring(self:GetAttribute("useOnKeyDown"))))
+
     if mouseButton == "RightButton" then
-        self:SetAttribute("type", "")  -- suppress secure action; PostClick shows panel
+        self:SetAttribute("type1", "")  -- suppress secure action; PostClick shows panel
         return
     end
-    local spellName, targetUnit = BuffMe_PrepareCast()
-    if not spellName then
-        self:SetAttribute("type", "")  -- nothing to cast
+    local spellIdentifier, targetUnit = BuffMe_PrepareCast()
+    if not spellIdentifier then
+        self:SetAttribute("type1", "")  -- nothing to cast
+        LogCastButtonDiagnostic("PreClick: nothing to cast (BuffMe_PrepareCast returned nil)")
         return
     end
-    self:SetAttribute("type", "spell")
-    self:SetAttribute("spell", spellName)
+    self:SetAttribute("type1", "spell")
+    self:SetAttribute("spell", spellIdentifier)
     self:SetAttribute("unit", targetUnit)
+    LogCastButtonDiagnostic(("Attributes set: type1=%s spell=%s unit=%s"):format(
+        tostring(self:GetAttribute("type1")), tostring(self:GetAttribute("spell")), tostring(self:GetAttribute("unit"))))
 end)
 
 -- PostClick is not reliably fired by Ascension's secure button implementation.
@@ -545,35 +619,39 @@ local hoverButton = CreateFrame("Button", "BuffMeHoverButton", UIParent,
     "SecureActionButtonTemplate")
 hoverButton:SetSize(1, 1)
 hoverButton:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
-hoverButton:RegisterForClicks("AnyUp")
+-- Same ActionButtonUseKeyDown fix as mainButton above.
+hoverButton:RegisterForClicks("AnyDown", "AnyUp")
+hoverButton:SetAttribute("useOnKeyDown", GetActionButtonUseKeyDown())
 
+-- Same "type" -> "type1" fix as mainButton above -- "AnyUp" registers multiple click
+-- types, which needs the indexed attribute on this client (confirmed via ForeverOneButton).
 hoverButton:SetScript("PreClick", function(self, mouseButton, down)
     if InCombatLockdown() then
-        self:SetAttribute("type", "")
+        self:SetAttribute("type1", "")
         return
     end
     if not BuffMe_SafeBool(UnitExists("mouseover")) or not BuffMe_SafeBool(UnitIsFriend("player", "mouseover")) then
-        self:SetAttribute("type", "")
+        self:SetAttribute("type1", "")
         return
     end
     local spellId, spellEntry = BuffMe_GetBestCastForUnit("mouseover")
     if not spellId or not spellEntry then
-        self:SetAttribute("type", "")
+        self:SetAttribute("type1", "")
         return
     end
-    local spellName
-    if type(spellId) == "number" then
-        spellName = BuffMe_GetSpellInfoCompat(spellId)
-    else
-        spellName = spellEntry.name
-    end
-    if not spellName then
-        self:SetAttribute("type", "")
+    -- CONFIRMED (2026-11-29): the "spell" secure attribute should get the numeric
+    -- spellId directly, not a name string -- see BuffMe_PrepareCast's comment in
+    -- BuffMe.lua for why (name-based resolution silently didn't cast on this client;
+    -- every other API here is ID-first). Falls back to name only for synthetic
+    -- no-ID entries, same as the main button.
+    local spellIdentifier = (type(spellId) == "number" and spellId) or spellEntry.name
+    if not spellIdentifier then
+        self:SetAttribute("type1", "")
         return
     end
     -- Group-cast spells ("Greater" auras) always cast on "player" and reject any other
     -- target, even though BuffMe_GetBestCastForUnit evaluated the gap on "mouseover".
-    self:SetAttribute("type",  "spell")
-    self:SetAttribute("spell", spellName)
+    self:SetAttribute("type1", "spell")
+    self:SetAttribute("spell", spellIdentifier)
     self:SetAttribute("unit",  spellEntry.groupCast and "player" or "mouseover")
 end)

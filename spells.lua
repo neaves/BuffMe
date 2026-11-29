@@ -29,6 +29,40 @@ function BuffMe_GetSpellInfoCompat(idOrName)
     return nil
 end
 
+-- CONFIRMED (2026-11-29): bare IsHarmfulSpell is gone on this client -- moved to
+-- C_Spell.IsSpellHarmful. Prefers the numeric spellID when available (matches how
+-- IsSpellKnown is already used in BuffMe_GetKnownBuffSpells) since modern C_Spell
+-- APIs are ID-first; falls back to name for synthetic "__SpellName" entries.
+function BuffMe_IsHarmfulSpellCompat(identifier)
+    if C_Spell and C_Spell.IsSpellHarmful then
+        local ok, result = pcall(C_Spell.IsSpellHarmful, identifier)
+        if ok then return result end
+        return false
+    end
+    if type(IsHarmfulSpell) == "function" then
+        return IsHarmfulSpell(identifier)
+    end
+    return false
+end
+
+-- CONFIRMED (2026-11-29): bare GetSpellCooldown is gone on this client -- moved to
+-- C_Spell.GetSpellCooldown, which returns one info table instead of positional
+-- values. Re-shapes it back to the old (start, duration, enabled, modRate) tuple so
+-- this file's existing cooldown-check call sites don't need rewriting.
+function BuffMe_GetSpellCooldownCompat(identifier)
+    if C_Spell and C_Spell.GetSpellCooldown then
+        local ok, info = pcall(C_Spell.GetSpellCooldown, identifier)
+        if ok and info then
+            return info.startTime, info.duration, info.isEnabled, info.modRate
+        end
+        return nil
+    end
+    if type(GetSpellCooldown) == "function" then
+        return GetSpellCooldown(identifier)
+    end
+    return nil
+end
+
 -- Learn Mode (config: BuffMeDB.learnMode, default ON) gates whether BuffMe auto-registers
 -- NEW spells/typeGroups/effectGroups beyond the shipped SpellDB.lua baseline. It never
 -- gates behavioral safety corrections (selfOnly/partyOnly/ineligible flags) or per-target
@@ -1247,17 +1281,18 @@ function BuffMe_GetKnownBuffSpells()
                 available = BuffMe_GetSpellInfoCompat(entry.name) ~= nil
             end
             if available then
+                local identifier = (type(entry.spellId) == "number" and entry.spellId) or entry.name
                 -- IsHarmfulSpell catches quest-item abilities (e.g. "Thrown Torch") that
                 -- target enemies and slipped into the DB before the CLEU friendly-dest guard
                 -- was added. Mark ineligible on first encounter so future sessions skip them.
-                if IsHarmfulSpell(entry.name) then
+                if BuffMe_IsHarmfulSpellCompat(identifier) then
                     entry.ineligible = true
                     BuffMe_Debug("Marked ineligible (harmful spell): \"" .. entry.name .. "\"")
                 else
                     -- Skip spells currently on a real cooldown (longer than the GCD).
                     -- Using spell name instead of ID because Ascension's cast and aura
                     -- spell IDs often differ; name-based lookup always finds the cast spell.
-                    local start, duration = GetSpellCooldown(entry.name)
+                    local start, duration = BuffMe_GetSpellCooldownCompat(identifier)
                     local onCooldown = start and start > 0 and duration and duration > 1.5
                     if not onCooldown then
                         table.insert(result, entry)

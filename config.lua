@@ -340,6 +340,31 @@ end)
 
 BuffMe_AddOptionsCategory(panel)
 
+-- Exposed for ui.lua's config cogwheel -- InterfaceOptionsFrame_OpenToCategory
+-- (the old global) is gone on this client; Settings.OpenToCategory needs the
+-- actual category object/ID from registration above, not a name string.
+function BuffMe_OpenOptions()
+    local category = categoryByName[panel.name]
+    -- CONFIRMED (2026-11-29): Settings.OpenToCategory on this client wants the
+    -- numeric category ID, not the category object itself -- passing the object
+    -- throws "bad argument #1 to 'OpenSettingsPanel' (outside of expected range)"
+    -- because it gets used directly as the ID. category:GetID() is the
+    -- documented accessor; category.ID is the raw field as a pcall-guarded fallback.
+    local categoryID = nil
+    if category then
+        if category.GetID then
+            local ok, id = pcall(category.GetID, category)
+            if ok then categoryID = id end
+        end
+        categoryID = categoryID or category.ID
+    end
+    if Settings and Settings.OpenToCategory and categoryID then
+        Settings.OpenToCategory(categoryID)
+    elseif InterfaceOptionsFrame_OpenToCategory then
+        InterfaceOptionsFrame_OpenToCategory(panel.name)
+    end
+end
+
 -- ── Shared scroll-row pool helper ─────────────────────────────────────────────
 -- Creates Frame-based rows on demand and reuses them across refreshes.
 -- Each row is a fixed-height frame parented to `content` with a text label.
@@ -860,6 +885,7 @@ diagDesc:SetText("Print debug messages to chat when spells are learned,\nauras c
 local diagBtn = CreateFrame("Button", "BuffMeDiagToggleButton", diagPanel, "UIPanelButtonTemplate")
 diagBtn:SetSize(140, 24)
 diagBtn:SetPoint("TOPLEFT", diagDesc, "BOTTOMLEFT", 0, -10)
+diagBtn:SetText("Enable Diagnostics")  -- static fallback; RefreshDiagButton corrects it once BuffMeCharDB is known
 
 local clearLogBtn = CreateFrame("Button", "BuffMeClearLogButton", diagPanel, "UIPanelButtonTemplate")
 clearLogBtn:SetSize(140, 24)
@@ -1118,3 +1144,31 @@ BuffMe_AddOptionsCategory(cmPanel)
 BuffMe_AddOptionsCategory(groupsPanel)
 BuffMe_AddOptionsCategory(egPanel)
 BuffMe_AddOptionsCategory(diagPanel)
+
+-- CONFIRMED (2026-11-29): this client does not reliably fire OnShow for
+-- Settings.RegisterCanvasLayoutSubcategory panels (the main "Buff Me" category
+-- panel's own checkboxes/buttons showed the same blank-until-clicked symptom).
+-- Every OnShow handler above exists purely to call a refresh function once data
+-- is available; since OnShow itself can't be trusted here, call each of them
+-- once directly after ADDON_LOADED (when BuffMeDB/BuffMeCharDB actually exist)
+-- instead of waiting for the panel to be shown. OnShow stays wired for live
+-- updates on top of this -- harmless if it never fires, a nice-to-have if it does.
+local configLoader = CreateFrame("Frame")
+configLoader:RegisterEvent("ADDON_LOADED")
+configLoader:SetScript("OnEvent", function(self, event, loadedAddonName)
+    if loadedAddonName ~= "BuffMe" then return end
+    self:UnregisterEvent("ADDON_LOADED")
+
+    RefreshCheckboxes()
+    RefreshAnchorButton()
+    gpCompactCB:SetChecked(BuffMeDB and BuffMeDB.compactSpellGroups or false)
+    RefreshGroupsPanel()
+    ipFeedback:SetText("")
+    RefreshIgnorePanel()
+    RefreshCandidateMergesPanel()
+    RefreshDiagButton()
+    RefreshLogLabel()
+    learnModeCB:SetChecked(not BuffMeDB or BuffMeDB.learnMode ~= false)
+    egCompactCB:SetChecked(BuffMeDB and BuffMeDB.compactEffectGroups or false)
+    RefreshEffectGroupsPanel()
+end)

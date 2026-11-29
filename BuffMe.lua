@@ -921,19 +921,60 @@ frame:SetScript("OnEvent", function(self, event, ...)
         -- Fires for ALL player casts (instant and cast-time) before the server result.
         -- Populates lastCastAttempt for manual buff casts so bounced-error learning works
         -- even when the cast was not initiated by the Buff Me button.
-        local unit, spellName, rank, target = ...
+        --
+        -- CONFIRMED (2026-11-29): this client's UNIT_SPELLCAST_SENT payload is
+        -- (unit, target, castGUID, spellID) -- NOT the old (unit, spellName, rank, target).
+        -- There is no spell-name string in the event at all anymore; it must be resolved
+        -- from spellID. Misreading the old positions meant `target` (a secret identity
+        -- value in combat -- the original crash here) was being used as "spellName", and
+        -- `spellID` was landing in a variable named `target`, so every downstream name-based
+        -- lookup (nameToKey, debug logging) was silently working with the wrong string.
+        --
+        -- CONFIRMED (2026-11-29, in-game crash): `target` can be secret even while
+        -- inCombat is still false by BuffMe's own tracking -- hit casting "Judgement" at
+        -- the very start of a pull (secrecy here tracks the target's own nature, e.g.
+        -- hostile, not BuffMe's combat-state flag/timing). The inCombat gate below is
+        -- still correct to keep (BuffMe does no cast-tracking at all in combat by
+        -- design), but it does NOT make guarding `target` itself optional.
+        if inCombat then return end
+        local unit, target, castGUID, spellID = ...
+        local targetWasSecret = false
+        if target ~= nil and issecretvalue and issecretvalue(target) then
+            target = nil
+            targetWasSecret = true
+        end
+        local spellName = spellID and BuffMe_GetSpellInfoCompat(spellID)
         if unit == "player" and spellName then
             if not lastCastAttempt or lastCastAttempt.spellName ~= spellName then
                 local targetUnit = nil
-                if target then
+                -- CONFIRMED (2026-11-29): this client's `target` string (e.g. "Handsome
+                -- Neaves") includes a surname that UnitName() doesn't ("Handsome") -- a
+                -- plain string compare against UnitName("player") silently fails on every
+                -- self-targeted cast, which then misroutes through the open-world "target"
+                -- fallback below and makes the self-only-redirect heuristic wrongly fire
+                -- (every normally-shareable Blessing got tagged selfOnly=true this way).
+                -- Checking UnitIsUnit first sidesteps name formatting entirely.
+                if BuffMe_SafeBool(UnitExists("target")) and BuffMe_SafeBool(UnitIsUnit("target", "player")) then
+                    targetUnit = "player"
+                end
+                if not targetUnit and target then
                     for _, u in ipairs({"player","party1","party2","party3","party4"}) do
                         if UnitExists(u) and UnitName(u) == target then
                             targetUnit = u; break
                         end
                     end
                 end
-                -- Self-casts arrive as the player's own name or an empty string.
-                if not targetUnit and (not target or target == "" or target == UnitName("player")) then
+                -- Self-casts with no live "target" unit arrive as the player's own name or
+                -- an empty string -- the UnitIsUnit check above can't help here since there's
+                -- no unit token to test, so this name compare (with its surname caveat) is
+                -- the best available fallback. Skipped when target was secret rather than
+                -- genuinely absent: per this client's established Secret Value handling,
+                -- "unresolvable" means exclude/skip, not assume true (self) -- a secret
+                -- target is exactly the case the UnitIsUnit check above already would have
+                -- caught if it really was "player", so falling through here would mean
+                -- guessing wrong for an actual hostile/other-unit cast instead.
+                if not targetUnit and not targetWasSecret
+                and (not target or target == "" or target == UnitName("player")) then
                     targetUnit = "player"
                 end
                 -- Open-world friendly targets (not in party) — use the "target" unit token
@@ -943,7 +984,7 @@ frame:SetScript("OnEvent", function(self, event, ...)
                 end
                 if targetUnit then
                     local dbKey = BuffMeCharDB and BuffMeCharDB.nameToKey and BuffMeCharDB.nameToKey[spellName]
-                    lastCastAttempt = { spellId = dbKey, unit = targetUnit, spellName = spellName }
+                    lastCastAttempt = { spellId = dbKey or spellID, unit = targetUnit, spellName = spellName }
                     BuffMe_Debug("Cast sent: \"" .. spellName .. "\" → " .. targetUnit ..
                         (target and target ~= "" and (" (\"" .. target .. "\")") or ""))
                 end
@@ -951,17 +992,27 @@ frame:SetScript("OnEvent", function(self, event, ...)
         end
 
     elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
-        local unit, spellName, rank, lineID, spellId = ...
+        -- CONFIRMED (2026-11-29): this client's UNIT_SPELLCAST_SUCCEEDED payload is
+        -- (unit, castGUID, spellID) -- NOT the old (unit, spellName, rank, lineID, spellId).
+        -- Misreading the old positions meant `castGUID` (a "Cast-3-..." string, never a
+        -- real spell name) was stored as pendingCast.name, so it could never equal any
+        -- real aura name in the UNIT_AURA handler's `auraName == pendingCast.name` check --
+        -- every successful buff cast silently failed to register into BuffMeCharDB.spells
+        -- (visible in-game as "Candidate spell group" debug lines that never promote to a
+        -- castable entry, and GetNextCast always reporting an empty DB).
+        if inCombat then return end
+        local unit, castGUID, spellID = ...
+        local spellName = spellID and BuffMe_GetSpellInfoCompat(spellID)
         if unit == "player" and spellName then
             BuffMe_Debug("Cast succeeded: \"" .. spellName .. "\"" ..
-                (spellId and (" (ID " .. spellId .. ")") or " (no ID in event)"))
+                (spellID and (" (ID " .. spellID .. ")") or " (no ID in event)"))
             -- Anchor every CLEU-replacement heuristic (registration, self-only, group-cast,
             -- global-singleton) to this confirmed cast. Always queue it — with CLEU gone,
             -- UNIT_AURA is now the only confirmation source for every spell, not just
             -- previously-"CLEU-less" ones.
             pendingCast = {
                 name      = spellName,
-                spellId   = spellId,
+                spellId   = spellID,
                 targetUnit = lastCastAttempt and lastCastAttempt.unit,
                 startTime = GetTime(),
             }
@@ -1036,5 +1087,13 @@ function BuffMe_PrepareCast()
         end)
     end
 
-    return entry.name, targetUnit
+    -- CONFIRMED (2026-11-29): attributes set correctly (type=spell, spell=<name>,
+    -- unit=player) via SetAttribute but the secure click dispatch still doesn't cast --
+    -- no error, nothing happens. Returning the numeric spellId instead of the name
+    -- string when one is known, so the secure button's "spell" attribute gets an ID
+    -- rather than a name -- every other API on this client (C_Spell, C_Item, ...) has
+    -- turned out to be ID-first/ID-only, so untested name-based secure resolution is the
+    -- most likely remaining culprit.
+    local spellIdentifier = (type(entry.spellId) == "number" and entry.spellId) or entry.name
+    return spellIdentifier, targetUnit
 end

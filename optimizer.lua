@@ -102,6 +102,23 @@ local function ScanPartyAuras()
         end
     end
 
+    -- CONFIRMED (2026-12-01, user report -- a dungeon party's "blessings" typeGroup
+    -- stopped being suggested at all): BuffMe_RegisterAuraInTypeGroup permanently writes
+    -- ANY effectGroup-matched external buff straight into auraToTypeGroup (e.g.
+    -- "Winterfall Firewater", a raid consumable that happens to share Blessing of Might's
+    -- exact tooltip text, got promoted into the "blessings" typeGroup this session). Once
+    -- there, every later scan hit the fast `auraToTypeGroup[normalName]` lookup below and
+    -- got treated as FULL typeGroup coverage -- not the sig-specific partial coverage the
+    -- effectGroup system exists to provide -- so simply having that consumable active
+    -- silently blocked Might/Wisdom/Kings from ever being suggested again. Only a real
+    -- castable spell's own auraName should ever grant full coverage via the coarse
+    -- auraToTypeGroup table; anything else must always resolve through its specific
+    -- effect sig (partial coverage), every scan, not just on first discovery.
+    local ownSpellAuraNames = {}
+    for _, entry in pairs(BuffMeCharDB.spells) do
+        ownSpellAuraNames[BuffMe_NormalizeName(entry.auraName)] = true
+    end
+
     local candidates = GetCandidateUnits()
     local auraMap = {}
     for _, unit in ipairs(candidates) do
@@ -112,27 +129,47 @@ local function ScanPartyAuras()
                 local buffName, _, _, _, _, _, _, casterUnit = BuffMe_UnitBuffCompat(unit, i)
                 if not buffName then break end
                 local normalName = BuffMe_NormalizeName(buffName)
-                local typeGroup = BuffMeCharDB.auraToTypeGroup[normalName]
+                -- Only a real castable spell's own auraName trusts auraToTypeGroup for
+                -- FULL coverage -- anything else (even if auraToTypeGroup happens to have
+                -- a stale/promoted entry for it from a past discovery) always resolves
+                -- through its specific sig below instead, so it only ever grants partial
+                -- coverage. See the ownSpellAuraNames comment above for why.
+                local typeGroup = ownSpellAuraNames[normalName] and BuffMeCharDB.auraToTypeGroup[normalName] or nil
                 local matchedValue = nil
-                if not typeGroup and next(BuffMeCharDB.effectGroups) then
-                    -- Unknown buff: try to identify it via effectGroup tooltip matching
-                    local sig, value = BuffMe_GetUnitBuffInfo(unit, i)
-                    if sig and sig ~= "" then
-                        local egEntry, matchedSig = BuffMe_FindEffectGroup(sig)
+                if not typeGroup then
+                    if effectSigByNorm[normalName] then
+                        -- Already-discovered external equivalent -- reuse its cached sig
+                        -- (and the value last recorded for it) rather than re-reading the
+                        -- tooltip every scan.
+                        local egEntry = BuffMeCharDB.effectGroups[effectSigByNorm[normalName]]
                         if egEntry then
-                            BuffMe_RegisterAuraInTypeGroup(buffName, egEntry.typeGroup)
-                            BuffMe_RegisterInEffectGroup(matchedSig, egEntry.typeGroup, normalName, buffName, value)
                             typeGroup = egEntry.typeGroup
-                            effectSigByNorm[normalName] = matchedSig  -- index for this session
-                            matchedValue = value
-                            BuffMe_Debug("Effect group match: \"" .. buffName .. "\" → typeGroup \"" .. egEntry.typeGroup .. "\"")
+                            matchedValue = egEntry.members[normalName] and egEntry.members[normalName].value
+                        end
+                    elseif next(BuffMeCharDB.effectGroups) then
+                        -- Genuinely unknown buff: try to identify it via effectGroup tooltip matching
+                        local sig, value = BuffMe_GetUnitBuffInfo(unit, i)
+                        if sig and sig ~= "" then
+                            local egEntry, matchedSig = BuffMe_FindEffectGroup(sig)
+                            if egEntry then
+                                BuffMe_RegisterAuraInTypeGroup(buffName, egEntry.typeGroup)
+                                BuffMe_RegisterInEffectGroup(matchedSig, egEntry.typeGroup, normalName, buffName, value)
+                                typeGroup = egEntry.typeGroup
+                                effectSigByNorm[normalName] = matchedSig  -- index for this session
+                                matchedValue = value
+                                BuffMe_Debug("Effect group match: \"" .. buffName .. "\" → typeGroup \"" .. egEntry.typeGroup .. "\"")
+                            end
                         end
                     end
                 end
                 typeGroup = typeGroup or normalName
                 -- effectSig: only meaningful for non-player casters; used by GetNextCast
                 -- to cover only the specific effect sig rather than the whole typeGroup.
-                local effectSig = (casterUnit ~= "player") and effectSigByNorm[normalName] or nil
+                -- Set whenever this aura resolved through the sig path above (i.e. it is
+                -- NOT one of our own castable spells), regardless of caster being
+                -- "player" -- e.g. a self-consumed item buff like Winterfall Firewater
+                -- has no real caster at all and must still only grant partial coverage.
+                local effectSig = (not ownSpellAuraNames[normalName]) and effectSigByNorm[normalName] or nil
                 -- Need this sig's numeric magnitude too (not just "matches"), so GetNextCast
                 -- can tell a genuinely-equal-or-stronger external buff apart from a weaker
                 -- overlapping one (e.g. Camp Benefits' weaker stats% line vs Blessing of

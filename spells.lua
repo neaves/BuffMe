@@ -289,6 +289,18 @@ function BuffMe_GetUnitBuffInfo(targetUnit, index)
     return LinesToSig(lines), LinesToValue(lines), table.concat(lines, "\n")
 end
 
+-- Same (sig, value) extraction as BuffMe_GetUnitBuffInfo, but for ONE already-read raw
+-- tooltip line rather than a whole multi-line tooltip. Needed for buffs whose tooltip
+-- describes several independent effects on separate lines (confirmed case: "Camp
+-- Benefits", spellId 1229741 -- one line per active camp amenity, each potentially
+-- overlapping a different real typeGroup at a weaker value, e.g. a stats% line
+-- overlapping Blessing of Kings'). Those need each line checked against effectGroups
+-- independently rather than requiring the whole combined tooltip to match one single
+-- effectGroup as a unit (which BuffMe_SigsMatch's whole-sig comparison would require).
+function BuffMe_GetLineInfo(rawLine)
+    return NormTooltipLine(rawLine), LinesToValue({ rawLine })
+end
+
 -- Filler/connector words that appear across unrelated spell names and must never
 -- count as a "shared keyword" (e.g. "Presence of X" vs "Whispers of X" both contain
 -- "of" but are unrelated effects). A pure length cutoff was tried first but it also

@@ -626,4 +626,196 @@ BuffMe_OfficialDB = {
         },
     },
   },
+
+  -- CONFIRMED (2026-11-29): GetRealmName() returns "" on this client ("Realmless Classic
+  -- Forever" -- see SocialScoreForever's notes and this character's own BuffMeCharDB.realm,
+  -- also "") -- this is the real, non-Ascension realm key every Forever character loads
+  -- official data from, unlike "Rexxar - Conquest of Azeroth" above.
+  --
+  -- Paladin categories ported from the user's own decade-old "BuffBroker" addon
+  -- (D:\...\AddOns\BuffBroker\Constants.lua, BBConstants.base.BuffSlots -- the
+  -- pre-Cataclysm/vanilla table, matching this client's classic-talent-tree ruleset).
+  -- Curated typeGroup names (blessings/seals/auras/righteousfury) replace what would
+  -- otherwise be auto-discovered via tooltip-sig keyword-overlap matching -- which, left
+  -- alone, merged Righteous Fury into an 18-member unrelated-spell blob this session
+  -- (Arcane Intellect, Mage Armor, Divine Spirit, ... all sharing incidental tooltip
+  -- words). Hand-registering these spells with an explicit typeGroup here means that
+  -- auto-merge heuristic never gets a chance to run on them.
+  --
+  -- Spell IDs and selfOnly/groupCast/ineligible flags below are all confirmed live this
+  -- session (this character's own BuffMeCharDB.spells) -- not guessed from BuffBroker's
+  -- old data. BuffBroker's OWN ids are classic multi-rank ids and don't reliably apply
+  -- here (Forever is single-rank; confirmed empirically that it kept rank-1 ids for
+  -- Blessings while rescaling the tooltip value, not BuffBroker's "Greater"/high-rank
+  -- ids). tooltipSig/tooltipValue deliberately omitted -- BuffMe's live tooltip-scan
+  -- already captures/corrects them on first cast or sighting, same as sparser existing
+  -- entries elsewhere in this file.
+  --
+  -- Scope: Paladin only, since it's the only class fully live-tested this session.
+  -- Other classes (BuffBroker also has Warrior Shouts, Priest Fortitude/Spirit, Mage
+  -- Brilliance/Armor, Shaman Totems, Druid Wild/Thorns, Warlock Armor, ...) are a
+  -- deliberate follow-up, not this pass -- don't assume they're covered here.
+  [""] = {
+    spells = {
+        -- Blessings (single-target, always selfOnly per this client's "cast on self,
+        -- redirects to target" pattern confirmed this session). Kings is groupCast
+        -- (confirmed: "Group-cast confirmed: Blessing of Kings applied to 2 units from
+        -- one self-cast" this session) -- Might/Wisdom are not.
+        [19838] = { name = "Blessing of Might",  auraName = "Blessing of Might",  priority = 5, selfOnly = true },
+        [19854] = { name = "Blessing of Wisdom", auraName = "Blessing of Wisdom", priority = 5, selfOnly = true },
+        [20217] = { name = "Blessing of Kings",  auraName = "Blessing of Kings",  priority = 5, selfOnly = true, groupCast = true },
+
+        -- Seals: confirmed ineligible (short-duration self-procs, not worth auto-suggesting
+        -- like a long buff) and confirmed selfOnly in practice this session. Seal of
+        -- Command's groupCast flag looks unusual for a seal but is a direct, confirmed
+        -- live observation -- kept as-is rather than "corrected" against assumption.
+        [20292] = { name = "Seal of Righteousness", auraName = "Seal of Righteousness", priority = 5, selfOnly = true, ineligible = true },
+        [20166] = { name = "Seal of Wisdom",        auraName = "Seal of Wisdom",        priority = 5, selfOnly = true, ineligible = true },
+        [20919] = { name = "Seal of Command",       auraName = "Seal of Command",       priority = 5, selfOnly = true, ineligible = true, groupCast = true },
+        [20419] = { name = "Seal of Fury",          auraName = "Seal of Fury",          priority = 5, selfOnly = true, ineligible = true },
+
+        -- Auras: passive, always-selfOnly. Concentration Aura's groupCast flag is a
+        -- direct confirmed live observation, same note as Seal of Command above.
+        [10292] = { name = "Devotion Aura",         auraName = "Devotion Aura",         priority = 5, selfOnly = true },
+        [10301] = { name = "Retribution Aura",       auraName = "Retribution Aura",       priority = 5, selfOnly = true },
+        [19746] = { name = "Concentration Aura",     auraName = "Concentration Aura",     priority = 5, selfOnly = true, groupCast = true },
+        [19899] = { name = "Fire Resistance Aura",   auraName = "Fire Resistance Aura",   priority = 5, selfOnly = true },
+        [19898] = { name = "Frost Resistance Aura",  auraName = "Frost Resistance Aura",  priority = 5, selfOnly = true },
+        [19896] = { name = "Shadow Resistance Aura", auraName = "Shadow Resistance Aura", priority = 5, selfOnly = true },
+
+        -- Righteous Fury: its own category, not an "aura" by this client's own tooltip
+        -- framing (a threat/damage-reduction toggle, not a passive stat aura) -- kept
+        -- separate from "auras" since the real mutual-exclusivity relationship isn't
+        -- with Devotion/Retribution/Concentration/Resistance.
+        [25780] = { name = "Righteous Fury", auraName = "Righteous Fury", priority = 5, selfOnly = true },
+
+        -- PROVISIONAL (2026-11-29) -- everything below this point is NOT live-confirmed
+        -- on this client the way the Paladin entries above are. Spell IDs are carried
+        -- over directly from the user's "BuffBroker" addon (BuffBroker\Constants.lua,
+        -- BBConstants.base.BuffSlots). Paladin's own port taught a real lesson worth
+        -- flagging here: Forever did NOT uniformly keep each buff's rank-1 ID (Blessing
+        -- of Might=19838 is BuffBroker's own rank-6, not rank-1=19740) -- there's no
+        -- simple rule for which historical rank survived, so these IDs are a best-effort
+        -- carry-over, not a confirmed mapping. If wrong, the practical impact is small
+        -- and self-limiting: IsSpellKnown(id) just returns false for that character (not
+        -- a real spell they have) and this entry is silently never offered -- Learn Mode
+        -- re-discovers the real ID the moment the player actually casts the spell, same
+        -- safety net the rest of this file already relies on for sparse/unconfirmed
+        -- entries. selfOnly/ineligible/groupCast flags are deliberately left UNSET below
+        -- (rather than guessed) for anything not well-established classic trivia --
+        -- the self-only-redirect/bounced-cast live-learning heuristics already in
+        -- BuffMe.lua/spells.lua correct these automatically on first real cast.
+        --
+        -- Warrior
+        [6673]  = { name = "Battle Shout",     auraName = "Battle Shout",     priority = 5 },
+        [469]   = { name = "Commanding Shout", auraName = "Commanding Shout", priority = 5 },
+
+        -- Priest
+        [1243]  = { name = "Power Word: Fortitude", auraName = "Power Word: Fortitude", priority = 5 },
+        [21562] = { name = "Prayer of Fortitude",    auraName = "Prayer of Fortitude",    priority = 5, groupCast = true },
+        [14752] = { name = "Divine Spirit",          auraName = "Divine Spirit",          priority = 5 },
+        [27681] = { name = "Prayer of Spirit",       auraName = "Prayer of Spirit",       priority = 5, groupCast = true },
+        -- Inner Fire has always been self-only in every era of WoW -- the one flag here
+        -- confident enough to set without a live confirmation.
+        [588]   = { name = "Inner Fire",             auraName = "Inner Fire",             priority = 5, selfOnly = true },
+        [976]   = { name = "Shadow Protection",      auraName = "Shadow Protection",      priority = 5 },
+        [27683] = { name = "Prayer of Shadow Protection", auraName = "Prayer of Shadow Protection", priority = 5, groupCast = true },
+
+        -- Mage. Brilliance's two "Dalaran" entries are Wrath-era city buffs -- may not
+        -- exist on this client at all; harmless if so (same silent-never-offered fallback
+        -- as any other wrong/missing ID above). Armor stances are self-only in every era.
+        [1459]  = { name = "Arcane Intellect",  auraName = "Arcane Intellect",  priority = 5 },
+        [23028] = { name = "Arcane Brilliance", auraName = "Arcane Brilliance", priority = 5, groupCast = true },
+        [61024] = { name = "Dalaran Intellect",  auraName = "Dalaran Intellect",  priority = 5 },
+        [61316] = { name = "Dalaran Brilliance", auraName = "Dalaran Brilliance", priority = 5, groupCast = true },
+        [6117]  = { name = "Mage Armor",   auraName = "Mage Armor",   priority = 5, selfOnly = true },
+        [168]   = { name = "Frost Armor",  auraName = "Frost Armor",  priority = 5, selfOnly = true },
+        [7302]  = { name = "Ice Armor",    auraName = "Ice Armor",    priority = 5, selfOnly = true },
+        [30482] = { name = "Molten Armor", auraName = "Molten Armor", priority = 5, selfOnly = true },
+
+        -- Warlock -- armor stances are self-only in every era.
+        [687]   = { name = "Demon Skin",  auraName = "Demon Skin",  priority = 5, selfOnly = true },
+        [706]   = { name = "Demon Armor", auraName = "Demon Armor", priority = 5, selfOnly = true },
+        [28176] = { name = "Fel Armor",   auraName = "Fel Armor",   priority = 5, selfOnly = true },
+
+        -- Druid
+        [1126]  = { name = "Mark of the Wild", auraName = "Mark of the Wild", priority = 5 },
+        [21849] = { name = "Gift of the Wild", auraName = "Gift of the Wild", priority = 5, groupCast = true },
+        [467]   = { name = "Thorns",           auraName = "Thorns",           priority = 5 },
+    },
+
+    -- [normalizedAuraName] = typeGroup -- see the file-level comment block at the top for
+    -- the general shape; these four curated names are this pass's whole point (vs. letting
+    -- auto-discovery name/merge them unpredictably).
+    auraToTypeGroup = {
+        blessingofmight  = "blessings",
+        blessingofwisdom = "blessings",
+        blessingofkings  = "blessings",
+
+        sealofrighteousness = "seals",
+        sealofwisdom         = "seals",
+        sealofcommand        = "seals",
+        sealoffury           = "seals",
+
+        devotionaura         = "auras",
+        retributionaura      = "auras",
+        concentrationaura    = "auras",
+        fireresistanceaura   = "auras",
+        frostresistanceaura  = "auras",
+        shadowresistanceaura = "auras",
+
+        righteousfury = "righteousfury",
+
+        -- PROVISIONAL, same caveat as the spells above -- these are pure text (aura
+        -- display name -> category), so they carry no spellId-guessing risk at all: any
+        -- party member's buff with one of these exact names gets correctly categorized
+        -- regardless of whether this character can personally cast it, independent of
+        -- whether the spells{} entries above happen to have the right ID for OUR class.
+        battleshout            = "shouts",
+        commandingshout        = "shouts",
+
+        powerwordfortitude     = "fortitude",
+        prayeroffortitude      = "fortitude",
+        divinespirit           = "spirit",
+        prayerofspirit          = "spirit",
+        innerfire               = "innerfire",
+        shadowprotection        = "shadowprotection",
+        prayerofshadowprotection = "shadowprotection",
+
+        arcaneintellect  = "brilliance",
+        arcanebrilliance = "brilliance",
+        dalaranintellect  = "brilliance",
+        dalaranbrilliance = "brilliance",
+        magearmor  = "magearmor",
+        frostarmor = "magearmor",
+        icearmor   = "magearmor",
+        moltenarmor = "magearmor",
+
+        demonskin  = "warlockarmor",
+        demonarmor = "warlockarmor",
+        felarmor   = "warlockarmor",
+
+        markofthewild = "wild",
+        giftofthewild = "wild",
+        thorns         = "thorns",
+
+        -- Shaman totems -- categorized here for correct recognition of a Shaman party
+        -- member's buffs (so e.g. "Strength of Earth Totem" never gets accidentally
+        -- keyword-merged into an unrelated typeGroup), but deliberately NOT added to the
+        -- spells{} table above: totems are dropped on the ground with no unit target at
+        -- all, a materially different interaction than every other spell in this file,
+        -- and this addon's cast-selection flow has never been built or tested for that
+        -- pattern. Suggesting one here would risk a confidently-wrong recommendation,
+        -- not just a silently-ignored one -- treat totems as recognize-only for now.
+        manaspringtotem      = "watertotems",
+        healingstreamtotem   = "watertotems",
+        stoneskintotem       = "earthtotems",
+        strengthofearthtotem = "earthtotems",
+        searingtotem         = "firetotems",
+        flametonguetotem     = "firetotems",
+        totemofwrath         = "firetotems",
+        windfurytotem        = "airtotems",
+        wrathofairtotem      = "airtotems",
+    },
+  },
 }

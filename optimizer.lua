@@ -113,6 +113,7 @@ local function ScanPartyAuras()
                 if not buffName then break end
                 local normalName = BuffMe_NormalizeName(buffName)
                 local typeGroup = BuffMeCharDB.auraToTypeGroup[normalName]
+                local matchedValue = nil
                 if not typeGroup and next(BuffMeCharDB.effectGroups) then
                     -- Unknown buff: try to identify it via effectGroup tooltip matching
                     local sig, value = BuffMe_GetUnitBuffInfo(unit, i)
@@ -123,6 +124,7 @@ local function ScanPartyAuras()
                             BuffMe_RegisterInEffectGroup(matchedSig, egEntry.typeGroup, normalName, buffName, value)
                             typeGroup = egEntry.typeGroup
                             effectSigByNorm[normalName] = matchedSig  -- index for this session
+                            matchedValue = value
                             BuffMe_Debug("Effect group match: \"" .. buffName .. "\" → typeGroup \"" .. egEntry.typeGroup .. "\"")
                         end
                     end
@@ -131,12 +133,55 @@ local function ScanPartyAuras()
                 -- effectSig: only meaningful for non-player casters; used by GetNextCast
                 -- to cover only the specific effect sig rather than the whole typeGroup.
                 local effectSig = (casterUnit ~= "player") and effectSigByNorm[normalName] or nil
+                -- Need this sig's numeric magnitude too (not just "matches"), so GetNextCast
+                -- can tell a genuinely-equal-or-stronger external buff apart from a weaker
+                -- overlapping one (e.g. Camp Benefits' weaker stats% line vs Blessing of
+                -- Kings') -- a weaker external match must never block the real stronger
+                -- spell from still being offered as a candidate.
+                if effectSig and not matchedValue then
+                    local egEntry = BuffMeCharDB.effectGroups[effectSig]
+                    local member = egEntry and egEntry.members[normalName]
+                    matchedValue = member and member.value
+                end
                 auraMap[unit][normalName] = {
                     auraName  = buffName,
                     caster    = casterUnit,
                     typeGroup = typeGroup,
                     effectSig = effectSig,
+                    value     = effectSig and matchedValue or nil,
                 }
+
+                -- CONFIRMED (2026-11-29, user-specified): "Camp Benefits" (spellId
+                -- 1229741) describes several independent camp amenities, one per line,
+                -- each potentially a weaker overlapping version of a different real
+                -- typeGroup (e.g. a stats% line below Blessing of Kings' value). Treating
+                -- the whole tooltip as one sig (the normal path above) can't represent
+                -- "this one buff partially covers several different, unrelated slots" --
+                -- so for this specific spell, additionally decompose its tooltip
+                -- line-by-line and register one synthetic sub-entry per matched line,
+                -- keyed uniquely so they coexist with (not replace) the whole-buff entry
+                -- above. Scoped to this one confirmed spell rather than every multi-line
+                -- tooltip in general -- tooltip shapes vary too much to generalize safely.
+                if buffName == "Camp Benefits" then
+                    local _, _, rawText = BuffMe_GetUnitBuffInfo(unit, i)
+                    local lineIdx = 0
+                    for line in (rawText or ""):gmatch("[^\n]+") do
+                        lineIdx = lineIdx + 1
+                        local lineSig, lineValue = BuffMe_GetLineInfo(line)
+                        if lineSig and lineSig ~= "" then
+                            local egEntry, matchedSig = BuffMe_FindEffectGroup(lineSig)
+                            if egEntry then
+                                auraMap[unit][normalName .. "__line" .. lineIdx] = {
+                                    auraName  = buffName,
+                                    caster    = casterUnit,
+                                    typeGroup = egEntry.typeGroup,
+                                    effectSig = matchedSig,
+                                    value     = lineValue,
+                                }
+                            end
+                        end
+                    end
+                end
                 i = i + 1
             end
 
@@ -213,7 +258,20 @@ local function SelectSpellForGroup(typeGroup, unit, knownSpells, coveredSigs)
                 -- Skip if this spell's specific effect is already covered by an external
                 -- buff (e.g. "Whispers of Y'shaarj" covers "Grove Instinct"'s sig, but
                 -- not "Primal Instinct"'s sig — so Primal remains a valid candidate).
-                local sigCovered = entry.tooltipSig and coveredSigs[entry.tooltipSig]
+                -- CORRECTED (2026-11-29, user): "covered" must be value-aware, not just
+                -- sig-aware -- a weaker external match (e.g. Camp Benefits' stats% line
+                -- below Blessing of Kings') must NOT disqualify the real, stronger spell.
+                -- coveredSigs[sig] is either `true` (covering aura's value unknown --
+                -- conservative, treat as fully covering, same as the old behavior) or a
+                -- number (the covering aura's actual value, compared against this
+                -- candidate's own tooltipValue).
+                local coveredValue = entry.tooltipSig and coveredSigs[entry.tooltipSig]
+                local sigCovered = false
+                if coveredValue == true then
+                    sigCovered = true
+                elseif coveredValue then
+                    sigCovered = entry.tooltipValue ~= nil and coveredValue >= entry.tooltipValue
+                end
                 if not sigCovered then
                     if preferredKey and entry.spellId == preferredKey then
                         preferred = entry
@@ -301,11 +359,27 @@ function BuffMe_GetNextCast()
             --                 buffs (e.g. "Whispers of Y'shaarj" has same sig as Grove
             --                 Instinct). These block only that sig; sibling spells in the
             --                 same typeGroup with different sigs remain valid candidates.
+            -- partiallyCoveredTG: a typeGroup where SOME external effect already applies
+            -- (even a weaker one, e.g. Camp Benefits' stats% line under Blessing of
+            -- Kings'), as opposed to a typeGroup with literally nothing active on it.
+            -- CORRECTED (2026-11-29, user): a typeGroup that's already got *something*
+            -- -- even a weaker version -- is less urgent to act on than one with zero
+            -- coverage at all. Two different typeGroups each getting their first (full)
+            -- buff beats "upgrading" one already-partially-covered typeGroup from weak to
+            -- strong -- matches BuffBroker's "two partial fills beat one top-up" judgment.
+            -- coveredSigs now stores the covering VALUE (not just true) so SelectSpellForGroup
+            -- can tell a genuinely equal-or-stronger external match apart from a weaker
+            -- one that must NOT disqualify the real spell as a candidate.
             local coveredTG   = {}
             local coveredSigs = {}
+            local partiallyCoveredTG = {}
             for _, auraData in pairs(unitAuras) do
                 if auraData.effectSig then
-                    coveredSigs[auraData.effectSig] = true
+                    coveredSigs[auraData.effectSig] = auraData.value or true
+                    local egEntry = BuffMeCharDB.effectGroups[auraData.effectSig]
+                    if egEntry and egEntry.typeGroup then
+                        partiallyCoveredTG[egEntry.typeGroup] = true
+                    end
                 else
                     coveredTG[auraData.typeGroup] = true
                 end
@@ -368,6 +442,15 @@ function BuffMe_GetNextCast()
 
                 if not shouldSkip then
                     local priority = selectedEntry.priority or 5
+                    -- A typeGroup that already has SOME external coverage (even a weaker
+                    -- one -- see partiallyCoveredTG above) is less urgent than one with
+                    -- none at all: filling an empty slot beats upgrading a partial one.
+                    -- A small penalty (not exclusion) breaks ties among the otherwise-flat
+                    -- default priority=5 without overriding a genuine, larger, user/data
+                    -- -set priority difference between two real candidates.
+                    if partiallyCoveredTG[typeGroup] then
+                        priority = priority - 0.5
+                    end
                     if unit == "player" then
                         BuffMe_Debug("GetNextCast: typeGroup \"" .. typeGroup ..
                             "\" NOT covered on player -- candidate " .. selectedEntry.name ..
@@ -497,11 +580,14 @@ function BuffMe_CountMissingBuffs()
     for _, unit in ipairs(candidates) do
         if IsUsableCandidate(unit) then
             local unitAuras = auraMap[unit] or {}
+            -- coveredSigs stores the covering VALUE (not just true), matching
+            -- BuffMe_GetNextCast, so a weaker external match (e.g. Camp Benefits) never
+            -- makes the badge undercount a slot that still has a real, uncast upgrade.
             local coveredTG   = {}
             local coveredSigs = {}
             for _, auraData in pairs(unitAuras) do
                 if auraData.effectSig then
-                    coveredSigs[auraData.effectSig] = true
+                    coveredSigs[auraData.effectSig] = auraData.value or true
                 else
                     coveredTG[auraData.typeGroup] = true
                 end

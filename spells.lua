@@ -616,6 +616,46 @@ function BuffMe_InitDB()
         BuffMeCharDB.greaterKeywordRepairV1 = true
     end
 
+    -- One-time repair (2026-12-02, user report): Blessing of Might/Wisdom/Kings (and any
+    -- other spell key sharing one of their names) got permanently stuck selfOnly=true by
+    -- BuffMe_MarkSelfOnly -- via the exact UNIT_SPELLCAST_SENT surname-matching bug
+    -- described in BuffMe.lua (a self-cast whose `target` string carries a surname
+    -- UnitName("player") lacks got misread as "aimed at someone else," then the
+    -- blessing's own aura landing on the caster -- completely normal for a self-cast --
+    -- was misread as a self-only redirect). That detection path is fixed now, but
+    -- BuffMe_MarkSelfOnly only ever sets the flag, never clears it, and
+    -- BuffMe_LoadOfficialDB only ever fills a gap, never corrects an existing entry --
+    -- so a character who hit this before the fix landed is stuck with the wrong flag
+    -- forever without an explicit repair. Confirmed via this exact character's own
+    -- BuffMeCharDB.spells (19838/19854/20217 all selfOnly=true) after Kings/Wisdom/Might
+    -- stopped being suggested for anyone but the player, including non-party targets.
+    if not BuffMeCharDB.paladinBlessingSelfOnlyRepairV1 then
+        local KNOWN_NOT_SELF_ONLY = {
+            [19838] = true, -- Blessing of Might
+            [19854] = true, -- Blessing of Wisdom
+            [20217] = true, -- Blessing of Kings (still legitimately groupCast, just not selfOnly)
+        }
+        for spellId in pairs(KNOWN_NOT_SELF_ONLY) do
+            local entry = BuffMeCharDB.spells[spellId]
+            if entry and entry.selfOnly then
+                entry.selfOnly = nil
+                BuffMe_Debug("Repair: cleared incorrect selfOnly on \"" .. entry.name ..
+                    "\" (spell id " .. spellId .. ")")
+                -- Mirror BuffMe_MarkSelfOnly's own co-marking: clear every OTHER entry
+                -- sharing this spell's name too, in case the wrong flag propagated onto
+                -- a duplicate-name key the same way.
+                for otherKey, otherEntry in pairs(BuffMeCharDB.spells) do
+                    if otherKey ~= spellId and otherEntry.name == entry.name and otherEntry.selfOnly then
+                        otherEntry.selfOnly = nil
+                        BuffMe_Debug("Repair: cleared co-marked selfOnly on \"" .. otherEntry.name ..
+                            "\" (key " .. tostring(otherKey) .. ")")
+                    end
+                end
+            end
+        end
+        BuffMeCharDB.paladinBlessingSelfOnlyRepairV1 = true
+    end
+
     BuffMe_LoadOfficialDB()
 end
 

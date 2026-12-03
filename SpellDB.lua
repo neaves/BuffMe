@@ -657,13 +657,21 @@ BuffMe_OfficialDB = {
   -- deliberate follow-up, not this pass -- don't assume they're covered here.
   [""] = {
     spells = {
-        -- Blessings (single-target, always selfOnly per this client's "cast on self,
-        -- redirects to target" pattern confirmed this session). Kings is groupCast
-        -- (confirmed: "Group-cast confirmed: Blessing of Kings applied to 2 units from
-        -- one self-cast" this session) -- Might/Wisdom are not.
-        [19838] = { name = "Blessing of Might",  auraName = "Blessing of Might",  priority = 5, selfOnly = true },
-        [19854] = { name = "Blessing of Wisdom", auraName = "Blessing of Wisdom", priority = 5, selfOnly = true },
-        [20217] = { name = "Blessing of Kings",  auraName = "Blessing of Kings",  priority = 5, selfOnly = true, groupCast = true },
+        -- Blessings are single-target buffs shareable with party/target, NOT selfOnly --
+        -- CORRECTED (2026-12-02, user report: Kings/Wisdom/Might never suggested for
+        -- anyone but the player). The original `selfOnly = true` here was itself a false
+        -- positive from the exact UNIT_SPELLCAST_SENT surname-matching bug documented in
+        -- BuffMe.lua (a self-cast whose `target` string carries a surname UnitName("player")
+        -- lacks got misread as "aimed at someone else," then the blessing's own aura landing
+        -- on the caster -- completely normal for a self-cast -- was misread as a self-only
+        -- redirect). That detection bug is fixed now; see spells.lua's
+        -- paladinBlessingSelfOnlyRepairV1 for the one-time fix to characters that already
+        -- learned the wrong flag before this correction. Kings is groupCast (confirmed:
+        -- "Group-cast confirmed: Blessing of Kings applied to 2 units from one self-cast"
+        -- this session) -- Might/Wisdom are not.
+        [19838] = { name = "Blessing of Might",  auraName = "Blessing of Might",  priority = 5 },
+        [19854] = { name = "Blessing of Wisdom", auraName = "Blessing of Wisdom", priority = 5 },
+        [20217] = { name = "Blessing of Kings",  auraName = "Blessing of Kings",  priority = 5, groupCast = true },
 
         -- Seals: confirmed ineligible (short-duration self-procs, not worth auto-suggesting
         -- like a long buff) and confirmed selfOnly in practice this session. Seal of

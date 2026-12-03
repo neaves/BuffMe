@@ -433,13 +433,25 @@ function BuffMe_GetNextCast()
                 BuffMe_Debug("GetNextCast: player coveredTG = { " .. table.concat(tgList, ", ") .. " }")
             end
 
+            -- Only "player" and "target" get a per-typeGroup trace below -- party1-4
+            -- would make this too noisy to read (this runs on every GetNextCast tick,
+            -- not just on retarget) without adding diagnostic value the player/target
+            -- traces don't already cover for the two units a player is actually
+            -- watching when something seems to go wrong.
+            local traceThisUnit = (unit == "player" or unit == "target")
+
             for typeGroup in pairs(providers) do
                 local shouldSkip = false
+                local skipReason = nil
 
                 -- Skip if this typeGroup is already fully covered (our spell is up),
                 -- or if it's a global-singleton typeGroup already covered on another unit.
-                if coveredTG[typeGroup] or globallyCoveredTG[typeGroup] then
+                if coveredTG[typeGroup] then
                     shouldSkip = true
+                    skipReason = "typeGroup already fully covered on this unit"
+                elseif globallyCoveredTG[typeGroup] then
+                    shouldSkip = true
+                    skipReason = "global-singleton typeGroup already covered elsewhere"
                 end
 
                 -- Select the preferred (or best available) spell for this unit/typeGroup,
@@ -447,7 +459,11 @@ function BuffMe_GetNextCast()
                 local selectedEntry = nil
                 if not shouldSkip then
                     selectedEntry = SelectSpellForGroup(typeGroup, unit, knownSpells, coveredSigs)
-                    if not selectedEntry then shouldSkip = true end
+                    if not selectedEntry then
+                        shouldSkip = true
+                        skipReason = "no usable spell for this typeGroup (none known, wrong spec/cd, " ..
+                            "or every candidate's effect sig already externally covered)"
+                    end
                 end
 
                 -- Skip if our playerGroup for this spell is already active
@@ -455,6 +471,7 @@ function BuffMe_GetNextCast()
                     local pg = BuffMeCharDB.spellToPlayerGroup[selectedEntry.spellId]
                     if pg and activePlayerGroups[pg] then
                         shouldSkip = true
+                        skipReason = "playerGroup \"" .. pg .. "\" already active on caster"
                     end
                 end
 
@@ -469,6 +486,9 @@ function BuffMe_GetNextCast()
                                 if unitAuras[normalTGAura] and unitAuras[normalTGAura].caster == "player" then
                                     if (tgEntry.priority or 5) >= (selectedEntry.priority or 5) then
                                         shouldSkip = true
+                                        skipReason = "already has our own \"" .. tgEntry.name ..
+                                            "\" (targetGroup \"" .. tg .. "\", priority " ..
+                                            (tgEntry.priority or 5) .. " >= " .. (selectedEntry.priority or 5) .. ")"
                                         break
                                     end
                                 end
@@ -477,7 +497,12 @@ function BuffMe_GetNextCast()
                     end
                 end
 
-                if not shouldSkip then
+                if shouldSkip then
+                    if traceThisUnit then
+                        BuffMe_Debug("GetNextCast: typeGroup \"" .. typeGroup .. "\" on " .. unit ..
+                            " -- skipped (" .. (skipReason or "?") .. ")")
+                    end
+                else
                     local priority = selectedEntry.priority or 5
                     -- A typeGroup that already has SOME external coverage (even a weaker
                     -- one -- see partiallyCoveredTG above) is less urgent than one with
@@ -488,9 +513,9 @@ function BuffMe_GetNextCast()
                     if partiallyCoveredTG[typeGroup] then
                         priority = priority - 0.5
                     end
-                    if unit == "player" then
-                        BuffMe_Debug("GetNextCast: typeGroup \"" .. typeGroup ..
-                            "\" NOT covered on player -- candidate " .. selectedEntry.name ..
+                    if traceThisUnit then
+                        BuffMe_Debug("GetNextCast: typeGroup \"" .. typeGroup .. "\" NOT covered on " .. unit ..
+                            " -- candidate " .. selectedEntry.name ..
                             " (ID " .. tostring(selectedEntry.spellId) .. ", priority " .. priority .. ")")
                     end
                     if priority > bestPriority then

@@ -455,10 +455,35 @@ function BuffMe_LoadOfficialDB()
                 selfOnly     = off.selfOnly or nil,
                 partyOnly    = off.partyOnly or nil,
                 ineligible   = off.ineligible or nil,
+                -- manaOnly/rank/minTargetLevel/spellRank (2026-12-05) were missing from
+                -- this constructor entirely until now -- a brand-new gap-filled entry
+                -- (e.g. a not-yet-learned higher rank) silently lost all four fields.
+                -- Exact-id match here, so minTargetLevel/spellRank are always correct
+                -- for THIS specific rank -- no ambiguity the way the name-based
+                -- backstop below has to worry about.
+                manaOnly       = off.manaOnly or nil,
+                rank           = off.rank,
+                minTargetLevel = off.minTargetLevel,
+                spellRank      = off.spellRank,
             }
             BuffMeCharDB.nameToKey[off.name] = spellId
             BuffMeCharDB.auraDisplayNames[BuffMe_NormalizeName(off.auraName or off.name)] = off.auraName or off.name
         end
+    end
+
+    -- Count how many official entries share each name (2026-12-05) -- a multi-rank
+    -- spell (Blessing of Might, Blessing of Wisdom) has several official entries under
+    -- the SAME name, each with its OWN distinct minTargetLevel/spellRank. The
+    -- name-based backstop below can't safely copy either field by name match alone for
+    -- those -- which rank's value would it even copy? (pairs() iteration order is
+    -- undefined, so without this guard it would non-deterministically smear ONE
+    -- rank's level onto every other rank's live entry.) Exact-id matching (the pass
+    -- above, and a rank's own already-correct live entry) is the only safe source for
+    -- these two fields on an ambiguous (multi-rank) name; the backstop only applies
+    -- them when a name resolves to exactly one official entry.
+    local nameOccurrences = {}
+    for _, off in pairs(official.spells or {}) do
+        nameOccurrences[off.name] = (nameOccurrences[off.name] or 0) + 1
     end
 
     -- Name-based backstop (2026-12-05): a live-learned entry can end up registered
@@ -503,15 +528,44 @@ function BuffMe_LoadOfficialDB()
                     if off.rank and not entry.rank then
                         entry.rank = off.rank
                     end
-                    -- minTargetLevel (2026-12-05, static-curation initiative): the
-                    -- floor below which this spell is never suggested for a target,
-                    -- since this server has no lower-rank spellId to fall back to --
-                    -- see SpellDB.lua's comment on the Blessing entries for the full
-                    -- reasoning. Same by-name backstop as every field above.
-                    if off.minTargetLevel and not entry.minTargetLevel then
-                        entry.minTargetLevel = off.minTargetLevel
+                    -- minTargetLevel/spellRank (REDESIGNED 2026-12-05, real
+                    -- downranking -- see SpellDB.lua's Blessing comments): UNLIKE the
+                    -- flags above, these vary PER RANK, so a name-only match is only
+                    -- safe when the name is unambiguous (exactly one official entry
+                    -- for it -- nameOccurrences, computed above). For an ambiguous
+                    -- multi-rank name, skip the backstop entirely and rely on the
+                    -- exact-id pass instead (every rank's own id already carries its
+                    -- own correct value when gap-filled, or was already correct if
+                    -- learned before this field existed and still needs it -- that
+                    -- residual case is handled by curatedPinRepairV1-style exact-id
+                    -- backfill below, not here).
+                    if nameOccurrences[off.name] == 1 then
+                        if off.minTargetLevel and not entry.minTargetLevel then
+                            entry.minTargetLevel = off.minTargetLevel
+                        end
+                        if off.spellRank and not entry.spellRank then
+                            entry.spellRank = off.spellRank
+                        end
                     end
                 end
+            end
+        end
+    end
+
+    -- Exact-id backfill for minTargetLevel/spellRank (2026-12-05): the residual case
+    -- the ambiguous-name guard above deliberately skips -- an entry the character
+    -- already learned under its OWN correct id, before these two fields existed, so
+    -- neither the gap-fill pass (entry already exists, skipped) nor the name-based
+    -- backstop (ambiguous name, skipped) ever reaches it. Exact id = exact rank, so
+    -- this is always unambiguously correct regardless of how many ranks share a name.
+    for spellId, off in pairs(official.spells or {}) do
+        local entry = BuffMeCharDB.spells[spellId]
+        if entry then
+            if off.minTargetLevel and not entry.minTargetLevel then
+                entry.minTargetLevel = off.minTargetLevel
+            end
+            if off.spellRank and not entry.spellRank then
+                entry.spellRank = off.spellRank
             end
         end
     end

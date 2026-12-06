@@ -286,14 +286,47 @@ local function SelectSpellForGroup(typeGroup, unit, knownSpells, coveredSigs)
     local targetName   = UnitName(unit)
     local preferredKey = BuffMe_GetPreferredSpellKey(typeGroup, targetName)
 
-    -- For minTargetLevel suppression below (2026-12-05, static-curation initiative).
-    -- A nil/<=0 level is treated as "unknown, don't suppress" -- conservative in the
-    -- OPPOSITE direction from IsUsableCandidate's "unknown, exclude" convention
-    -- elsewhere in this file: here, suppressing is the safety behavior for a
-    -- CONFIRMED too-low level, not the default for an unreadable one, so an unknown
-    -- level should fall through to "allow" rather than wrongly block a legitimate cast.
+    -- For rank selection below (2026-12-05, static-curation initiative). A nil/<=0
+    -- level is treated as "unknown, don't restrict" -- conservative in the OPPOSITE
+    -- direction from IsUsableCandidate's "unknown, exclude" convention elsewhere in
+    -- this file: here, picking a lower rank is the safety behavior for a CONFIRMED
+    -- too-low level, not the default for an unreadable one, so an unknown level
+    -- falls through to "use the highest known rank" rather than wrongly downranking.
     local unitLevel = UnitLevel(unit)
     if not unitLevel or unitLevel <= 0 then unitLevel = nil end
+
+    -- CORRECTED 2026-12-05 -- an earlier pass this session concluded this server
+    -- collapses every multi-rank classic buff to ONE castable spellId, and built a
+    -- "just suppress the whole spell for a too-low-level target" fallback on that
+    -- premise. User correction: that premise was wrong -- multiple classic rank
+    -- spellIds genuinely exist and are independently castable (confirmed:
+    -- "/cast Spell Name(Rank N)", visible in the spellbook with "show all ranks"
+    -- enabled). The earlier conclusion came from a live character only ever having
+    -- LEARNED (registered via BuffMe's own Learn Mode) the one rank they'd actually
+    -- clicked -- never casting a lower rank isn't the same as it not existing.
+    --
+    -- Real downranking, not suppression: each rank of a multi-rank spell gets its own
+    -- SpellDB.lua entry sharing the same `auraName` (so every rank still shares one
+    -- typeGroup/preference/priority) but its own `spellRank` (classic rank number)
+    -- and `minTargetLevel` (the level at which THIS rank becomes the correct pick --
+    -- not a suppression floor). IsBestRankFor keeps exactly one rank entry alive per
+    -- auraName per target: the highest rank whose own `minTargetLevel` the target
+    -- still meets. A spell with no `spellRank` at all (single-rank, or not yet
+    -- rank-mapped) is always "best" -- unaffected by any of this.
+    local function IsBestRankFor(entry)
+        if not entry.spellRank then return true end
+        if entry.minTargetLevel and unitLevel and unitLevel < entry.minTargetLevel then
+            return false
+        end
+        for _, other in ipairs(knownSpells) do
+            if other ~= entry and other.auraName == entry.auraName and other.spellRank
+            and other.spellRank > entry.spellRank
+            and (not other.minTargetLevel or not unitLevel or unitLevel >= other.minTargetLevel) then
+                return false -- a strictly-better, still-appropriate rank exists
+            end
+        end
+        return true
+    end
 
     local preferred        = nil
     local groupCastPick    = nil
@@ -313,16 +346,12 @@ local function SelectSpellForGroup(typeGroup, unit, knownSpells, coveredSigs)
         -- SelectSpellForGroup -- BuffMe_GetNextCast's party/target queue AND
         -- BuffMe_GetBestCastForUnit's Clique/hover path -- since they share this
         -- function rather than duplicating the filter.
-        -- Min-target-level spells (static-curation initiative, 2026-12-05): this
-        -- server collapses every multi-rank classic buff to ONE castable spellId, so
-        -- there's no lower rank to fall back to for a too-low-level target the way
-        -- classic WoW would -- "downranking" isn't possible here. Per explicit user
-        -- decision, suppress the suggestion entirely for a target below
-        -- `entry.minTargetLevel` rather than offering it anyway. `unitLevel` is
-        -- computed once above, outside this loop.
+        -- Rank selection (see IsBestRankFor above): exactly one rank of a multi-rank
+        -- spell survives per auraName per target -- the correct one for this target's
+        -- level, matching real classic downranking.
         if not (entry.selfOnly and unit ~= "player") and not (entry.partyOnly and not IsPartyUnit(unit))
         and not (entry.manaOnly and UnitPowerType(unit) ~= 0)
-        and not (entry.minTargetLevel and unitLevel and unitLevel < entry.minTargetLevel) then
+        and IsBestRankFor(entry) then
             local normalAura = BuffMe_NormalizeName(entry.auraName)
             local entryTG    = BuffMeCharDB.auraToTypeGroup[normalAura] or normalAura
             if entryTG == typeGroup then

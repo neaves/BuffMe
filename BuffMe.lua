@@ -830,8 +830,19 @@ frame:SetScript("OnEvent", function(self, event, ...)
         -- fires for an aura BuffMe has never seen before (not in nameToKey) — i.e. a
         -- genuinely unidentified toggle effect, the actual case this was meant to catch
         -- — not a coincidental gain of some OTHER already-known, already-distinct buff.
+        -- CURATED GUARD (2026-12-06, user report: Blessing of Kings stuck
+        -- selfOnly=true AGAIN, never offered for any non-player target). This exact
+        -- heuristic is the one that caused the original 2026-12-02/03 false positives
+        -- documented above -- it's fragile by nature (any single buff gained on
+        -- "player" sharing a name with an outstanding pendingCast on someone else can
+        -- misfire it, confirmed to happen again this session during rapid multi-target
+        -- blessing testing). A curated spell's `selfOnly` is authoritative from the
+        -- official database -- there's nothing for live inference to correct here,
+        -- only something for it to break, same reasoning as every other
+        -- BuffMe_IsCurated guard added this session.
         if unit == "player" and pendingCast and pendingCast.targetUnit
-        and pendingCast.targetUnit ~= "player" then
+        and pendingCast.targetUnit ~= "player"
+        and not BuffMe_IsCurated(BuffMe_NormalizeName(pendingCast.name)) then
             for _, auraName in ipairs(gained) do
                 local isUnknownAura = not (BuffMeCharDB.nameToKey and BuffMeCharDB.nameToKey[auraName])
                 if auraName == pendingCast.name or (#gained == 1 and isUnknownAura) then

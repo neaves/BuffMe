@@ -1037,6 +1037,37 @@ function BuffMe_InitDB()
         BuffMeCharDB.curatedPinRepairV1 = true
     end
 
+    -- One-time repair (2026-12-06, user report: Blessing of Kings stuck selfOnly=true
+    -- AGAIN, never offered to any non-player target). Root cause: the self-only-redirect
+    -- live-learning heuristic in BuffMe.lua (the exact one responsible for the original
+    -- 2026-12-02/03 false positives) misfired again during this session's rapid
+    -- multi-target blessing testing, BEFORE the BuffMe_IsCurated guard just added to
+    -- that call site existed. The guard stops it happening again; this repair undoes
+    -- the damage already done. Clears `selfOnly` on any entry whose normalized aura
+    -- name is curated AND the official database does NOT itself mark it selfOnly --
+    -- trusting the official data as authoritative for a curated spell, same principle
+    -- as curatedPinRepairV1 just above.
+    if not BuffMeCharDB.curatedSelfOnlyRepairV1 then
+        local official = BuffMe_OfficialDB and BuffMe_OfficialDB[GetRealmName()]
+        if official and official.spells then
+            local officialSelfOnlyByName = {}
+            for _, off in pairs(official.spells) do
+                if officialSelfOnlyByName[off.name] == nil then
+                    officialSelfOnlyByName[off.name] = off.selfOnly or false
+                end
+            end
+            for key, entry in pairs(BuffMeCharDB.spells) do
+                if entry.selfOnly and BuffMe_IsCurated(BuffMe_NormalizeName(entry.auraName))
+                and officialSelfOnlyByName[entry.name] == false then
+                    entry.selfOnly = nil
+                    BuffMe_Debug("Repair: cleared incorrect selfOnly on \"" .. entry.name ..
+                        "\" (spell id " .. tostring(key) .. ") -- curated spell, official data has no selfOnly flag")
+                end
+            end
+        end
+        BuffMeCharDB.curatedSelfOnlyRepairV1 = true
+    end
+
     -- One-time repair (2026-12-05, user report: Blessing of Kings/Wisdom still not
     -- offered even after the "someone else's blessing shouldn't block ours" fix in
     -- GetNextCast -- debug now said "global-singleton typeGroup already covered

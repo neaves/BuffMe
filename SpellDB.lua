@@ -209,10 +209,19 @@ BuffMe_OfficialDB = {
             tooltipSig   = "increases your chance to resist fear, charm, and sleep effects by #%. dispeling # fear, charm, and sleep effect from party members within # yds every # sec.",
             tooltipValue = 30,
         },
+        -- EFFECT-GROUPS AUDIT FIX (2026-12-05, static-curation initiative): this entry
+        -- shares the EXACT same name and tooltipSig as [504856] right above it (just a
+        -- different tooltipValue -- a second rank/tier of the identical ability) but
+        -- was missing `selfOnly = true`. The sig text itself ("increases YOUR chance to
+        -- resist...") is self-referential, same shape as every other Boon-of-the-X
+        -- stance in this family (all confirmed selfOnly) -- this was an asymmetry
+        -- found during the audit, not a deliberate design difference, so fixed to match
+        -- its sibling rather than left standing.
         [505217] = {
             name         = "Boon of the Lion",
             auraName     = "Boon of the Lion",
             priority     = 5,
+            selfOnly     = true,
             tooltipSig   = "increases your chance to resist fear, charm, and sleep effects by #%. dispeling # fear, charm, and sleep effect from party members within # yds every # sec.",
             tooltipValue = 44,
         },
@@ -689,12 +698,25 @@ BuffMe_OfficialDB = {
         -- typeGroup urgency) -- so when nothing else decides it (no per-target
         -- preference recorded yet), the default pick order is Kings, then Wisdom, then
         -- Might. See SelectSpellForGroup's rank tie-break in optimizer.lua.
-        [19838] = { name = "Blessing of Might",  auraName = "Blessing of Might",  priority = 5, rank = 1 },
+        --
+        -- `minTargetLevel` (2026-12-05, static-curation initiative): this server
+        -- collapses every multi-rank classic buff to ONE castable spellId (confirmed
+        -- above and independently re-confirmed this pass) -- there is no lower-rank
+        -- spellId to fall back to for a too-low-level target, so "downranking" isn't
+        -- possible here. Instead, SelectSpellForGroup simply suppresses offering the
+        -- spell at all when UnitLevel(target) is below this floor, seeded from the
+        -- LOWEST confirmed classic rank's level-learned, cross-checked against BOTH
+        -- WhatsTraining (Classes\Paladin.lua, tool-generated, authoritative on
+        -- disagreement) and BuffBroker (Constants.lua DownRankLookup["AP"]/["MP5"]) --
+        -- both sources agree exactly for all three blessings. This is a defensible
+        -- static floor, not a confirmed exact server threshold -- see optimizer.lua's
+        -- live-learned tightening path for how a real in-game rejection can correct it.
+        [19838] = { name = "Blessing of Might",  auraName = "Blessing of Might",  priority = 5, rank = 1, minTargetLevel = 4 },
         -- `manaOnly` (2026-12-05, user request): grants mana regen, so never worth
         -- offering to a unit whose power type isn't Mana (a Rogue/Warrior/feral Druid/
         -- etc gets nothing from it). See SelectSpellForGroup's manaOnly check.
-        [19854] = { name = "Blessing of Wisdom", auraName = "Blessing of Wisdom", priority = 5, rank = 2, manaOnly = true },
-        [20217] = { name = "Blessing of Kings",  auraName = "Blessing of Kings",  priority = 5, rank = 3 },
+        [19854] = { name = "Blessing of Wisdom", auraName = "Blessing of Wisdom", priority = 5, rank = 2, manaOnly = true, minTargetLevel = 14 },
+        [20217] = { name = "Blessing of Kings",  auraName = "Blessing of Kings",  priority = 5, rank = 3, minTargetLevel = 20 },
 
         -- Seals: confirmed ineligible (short-duration self-procs, not worth auto-suggesting
         -- like a long buff) and confirmed selfOnly in practice this session. Seal of
@@ -707,12 +729,21 @@ BuffMe_OfficialDB = {
 
         -- Auras: passive, always-selfOnly. Concentration Aura's groupCast flag is a
         -- direct confirmed live observation, same note as Seal of Command above.
-        [10292] = { name = "Devotion Aura",         auraName = "Devotion Aura",         priority = 5, selfOnly = true },
-        [10301] = { name = "Retribution Aura",       auraName = "Retribution Aura",       priority = 5, selfOnly = true },
-        [19746] = { name = "Concentration Aura",     auraName = "Concentration Aura",     priority = 5, selfOnly = true, groupCast = true },
-        [19899] = { name = "Fire Resistance Aura",   auraName = "Fire Resistance Aura",   priority = 5, selfOnly = true },
-        [19898] = { name = "Frost Resistance Aura",  auraName = "Frost Resistance Aura",  priority = 5, selfOnly = true },
-        [19896] = { name = "Shadow Resistance Aura", auraName = "Shadow Resistance Aura", priority = 5, selfOnly = true },
+        -- `minTargetLevel` doesn't actually matter for these -- every aura here is
+        -- selfOnly (always cast on "player", never a target), so the suppression check
+        -- never applies to them -- included anyway for documentation/consistency, and
+        -- in case a future server patch ever makes one targetable.
+        [10292] = { name = "Devotion Aura",         auraName = "Devotion Aura",         priority = 5, selfOnly = true, minTargetLevel = 1 },
+        [10301] = { name = "Retribution Aura",       auraName = "Retribution Aura",       priority = 5, selfOnly = true, minTargetLevel = 16 },
+        [19746] = { name = "Concentration Aura",     auraName = "Concentration Aura",     priority = 5, selfOnly = true, groupCast = true, minTargetLevel = 22 },
+        -- NOTE: this official-baseline id (19899) is BuffBroker's rank-2 Fire Resistance
+        -- Aura; the character actually learns it as spellId 19900 on this server
+        -- (confirmed 2026-12-05 via SavedVariables) -- minTargetLevel still reaches the
+        -- live 19900 entry via BuffMe_LoadOfficialDB's name-based backstop, same as the
+        -- selfOnly flag already does.
+        [19899] = { name = "Fire Resistance Aura",   auraName = "Fire Resistance Aura",   priority = 5, selfOnly = true, minTargetLevel = 36 },
+        [19898] = { name = "Frost Resistance Aura",  auraName = "Frost Resistance Aura",  priority = 5, selfOnly = true, minTargetLevel = 32 },
+        [19896] = { name = "Shadow Resistance Aura", auraName = "Shadow Resistance Aura", priority = 5, selfOnly = true, minTargetLevel = 28 },
 
         -- Righteous Fury: its own category, not an "aura" by this client's own tooltip
         -- framing (a threat/damage-reduction toggle, not a passive stat aura) -- kept
@@ -720,61 +751,88 @@ BuffMe_OfficialDB = {
         -- with Devotion/Retribution/Concentration/Resistance.
         [25780] = { name = "Righteous Fury", auraName = "Righteous Fury", priority = 5, selfOnly = true },
 
-        -- PROVISIONAL (2026-11-29) -- everything below this point is NOT live-confirmed
-        -- on this client the way the Paladin entries above are. Spell IDs are carried
-        -- over directly from the user's "BuffBroker" addon (BuffBroker\Constants.lua,
-        -- BBConstants.base.BuffSlots). Paladin's own port taught a real lesson worth
-        -- flagging here: Forever did NOT uniformly keep each buff's rank-1 ID (Blessing
-        -- of Might=19838 is BuffBroker's own rank-6, not rank-1=19740) -- there's no
-        -- simple rule for which historical rank survived, so these IDs are a best-effort
-        -- carry-over, not a confirmed mapping. If wrong, the practical impact is small
-        -- and self-limiting: IsSpellKnown(id) just returns false for that character (not
-        -- a real spell they have) and this entry is silently never offered -- Learn Mode
-        -- re-discovers the real ID the moment the player actually casts the spell, same
-        -- safety net the rest of this file already relies on for sparse/unconfirmed
-        -- entries. selfOnly/ineligible/groupCast flags are deliberately left UNSET below
-        -- (rather than guessed) for anything not well-established classic trivia --
-        -- the self-only-redirect/bounced-cast live-learning heuristics already in
+        -- CROSS-CHECKED (2026-12-05, static-curation initiative) against BOTH
+        -- WhatsTraining (Classes\<Class>.lua, tool-generated per-class/per-rank
+        -- database) and BuffBroker (Constants.lua DownRankLookup/BuffSlots) -- no
+        -- longer purely "ported from BuffBroker" as the 2026-11-29 note below
+        -- originally said. What changed: `minTargetLevel` added to every entry below,
+        -- seeded from the LOWEST confirmed classic rank's level-learned (the two
+        -- sources agreed exactly everywhere both had data for a spell); any
+        -- WhatsTraining/BuffBroker disagreement is called out per-entry, trusting
+        -- WhatsTraining (tool-generated) over BuffBroker (hand-maintained since
+        -- vanilla) where they genuinely differ. Spell IDs themselves are UNCHANGED and
+        -- still NOT independently live-confirmed for these five classes (only Paladin
+        -- has been actually played/cast this session) -- the original caveat below
+        -- about a wrong/missing ID being silently self-limiting (Learn Mode
+        -- re-discovers the real one on first real cast) still fully applies to the IDs,
+        -- just not to the level data, which doesn't depend on the ID being exactly
+        -- right (BuffMe_LoadOfficialDB's name-based backstop reaches a live entry
+        -- registered under a different ID the same way it already does for Paladin's
+        -- Fire Resistance Aura).
+        --
+        -- Original 2026-11-29 note, still accurate for the IDs themselves: Paladin's
+        -- own port taught a real lesson worth flagging here: Forever did NOT uniformly
+        -- keep each buff's rank-1 ID (Blessing of Might=19838 is BuffBroker's own
+        -- rank-6, not rank-1=19740) -- there's no simple rule for which historical rank
+        -- survived, so these IDs are a best-effort carry-over, not a confirmed mapping.
+        -- selfOnly/ineligible/groupCast flags are deliberately left UNSET below (rather
+        -- than guessed) for anything not well-established classic trivia -- the
+        -- self-only-redirect/bounced-cast live-learning heuristics already in
         -- BuffMe.lua/spells.lua correct these automatically on first real cast.
         --
         -- Warrior
-        [6673]  = { name = "Battle Shout",     auraName = "Battle Shout",     priority = 5 },
+        [6673]  = { name = "Battle Shout",     auraName = "Battle Shout",     priority = 5, minTargetLevel = 1 },
+        -- Commanding Shout's minTargetLevel is deliberately LEFT UNSET: WhatsTraining's
+        -- generated Warrior data has NO Commanding Shout entry at all ("not present in
+        -- this client's kit"), while BuffBroker has only a single oddly-high data point
+        -- (469 @ level 68, no earlier ranks) that doesn't match common classic-era
+        -- recollection either -- a genuine disagreement with no clean resolution from
+        -- either source. Left unsuppressed (no floor) rather than guessing a number;
+        -- flagged in the session status report as an open question for the user.
         [469]   = { name = "Commanding Shout", auraName = "Commanding Shout", priority = 5 },
 
         -- Priest
-        [1243]  = { name = "Power Word: Fortitude", auraName = "Power Word: Fortitude", priority = 5 },
-        [21562] = { name = "Prayer of Fortitude",    auraName = "Prayer of Fortitude",    priority = 5, groupCast = true },
+        [1243]  = { name = "Power Word: Fortitude", auraName = "Power Word: Fortitude", priority = 5, minTargetLevel = 1 },
+        [21562] = { name = "Prayer of Fortitude",    auraName = "Prayer of Fortitude",    priority = 5, groupCast = true, minTargetLevel = 48 },
         -- `manaOnly` (2026-12-05, user request) -- see Blessing of Wisdom's comment
         -- above for the full reasoning; same mana-regen rationale applies here.
-        [14752] = { name = "Divine Spirit",          auraName = "Divine Spirit",          priority = 5, manaOnly = true },
-        [27681] = { name = "Prayer of Spirit",       auraName = "Prayer of Spirit",       priority = 5, groupCast = true },
+        [14752] = { name = "Divine Spirit",          auraName = "Divine Spirit",          priority = 5, manaOnly = true, minTargetLevel = 30 },
+        [27681] = { name = "Prayer of Spirit",       auraName = "Prayer of Spirit",       priority = 5, groupCast = true, minTargetLevel = 60 },
         -- Inner Fire has always been self-only in every era of WoW -- the one flag here
         -- confident enough to set without a live confirmation.
         [588]   = { name = "Inner Fire",             auraName = "Inner Fire",             priority = 5, selfOnly = true },
-        [976]   = { name = "Shadow Protection",      auraName = "Shadow Protection",      priority = 5 },
-        [27683] = { name = "Prayer of Shadow Protection", auraName = "Prayer of Shadow Protection", priority = 5, groupCast = true },
+        [976]   = { name = "Shadow Protection",      auraName = "Shadow Protection",      priority = 5, minTargetLevel = 30 },
+        [27683] = { name = "Prayer of Shadow Protection", auraName = "Prayer of Shadow Protection", priority = 5, groupCast = true, minTargetLevel = 56 },
 
         -- Mage. Brilliance's two "Dalaran" entries are Wrath-era city buffs -- may not
         -- exist on this client at all; harmless if so (same silent-never-offered fallback
         -- as any other wrong/missing ID above). Armor stances are self-only in every era.
-        [1459]  = { name = "Arcane Intellect",  auraName = "Arcane Intellect",  priority = 5 },
-        [23028] = { name = "Arcane Brilliance", auraName = "Arcane Brilliance", priority = 5, groupCast = true },
+        -- Dalaran Intellect/Brilliance appear in NEITHER WhatsTraining nor BuffBroker
+        -- (both are strictly classic/WotLK-era data, and these two are TBC+ city buffs)
+        -- -- minTargetLevel deliberately left unset, no source to seed it from.
+        [1459]  = { name = "Arcane Intellect",  auraName = "Arcane Intellect",  priority = 5, minTargetLevel = 1 },
+        [23028] = { name = "Arcane Brilliance", auraName = "Arcane Brilliance", priority = 5, groupCast = true, minTargetLevel = 56 },
         [61024] = { name = "Dalaran Intellect",  auraName = "Dalaran Intellect",  priority = 5 },
         [61316] = { name = "Dalaran Brilliance", auraName = "Dalaran Brilliance", priority = 5, groupCast = true },
-        [6117]  = { name = "Mage Armor",   auraName = "Mage Armor",   priority = 5, selfOnly = true },
-        [168]   = { name = "Frost Armor",  auraName = "Frost Armor",  priority = 5, selfOnly = true },
-        [7302]  = { name = "Ice Armor",    auraName = "Ice Armor",    priority = 5, selfOnly = true },
-        [30482] = { name = "Molten Armor", auraName = "Molten Armor", priority = 5, selfOnly = true },
+        [6117]  = { name = "Mage Armor",   auraName = "Mage Armor",   priority = 5, selfOnly = true, minTargetLevel = 34 },
+        [168]   = { name = "Frost Armor",  auraName = "Frost Armor",  priority = 5, selfOnly = true, minTargetLevel = 1 },
+        [7302]  = { name = "Ice Armor",    auraName = "Ice Armor",    priority = 5, selfOnly = true, minTargetLevel = 30 },
+        -- Molten Armor has NO WhatsTraining entry at all (absent from this client's Mage
+        -- kit per that source) -- minTargetLevel sourced from BuffBroker alone (62) since
+        -- it's the only one of the two with any data for it.
+        [30482] = { name = "Molten Armor", auraName = "Molten Armor", priority = 5, selfOnly = true, minTargetLevel = 62 },
 
         -- Warlock -- armor stances are self-only in every era.
-        [687]   = { name = "Demon Skin",  auraName = "Demon Skin",  priority = 5, selfOnly = true },
-        [706]   = { name = "Demon Armor", auraName = "Demon Armor", priority = 5, selfOnly = true },
-        [28176] = { name = "Fel Armor",   auraName = "Fel Armor",   priority = 5, selfOnly = true },
+        [687]   = { name = "Demon Skin",  auraName = "Demon Skin",  priority = 5, selfOnly = true, minTargetLevel = 1 },
+        [706]   = { name = "Demon Armor", auraName = "Demon Armor", priority = 5, selfOnly = true, minTargetLevel = 20 },
+        -- Fel Armor: same situation as Molten Armor above -- absent from WhatsTraining,
+        -- BuffBroker-only data point (62).
+        [28176] = { name = "Fel Armor",   auraName = "Fel Armor",   priority = 5, selfOnly = true, minTargetLevel = 62 },
 
         -- Druid
-        [1126]  = { name = "Mark of the Wild", auraName = "Mark of the Wild", priority = 5 },
-        [21849] = { name = "Gift of the Wild", auraName = "Gift of the Wild", priority = 5, groupCast = true },
-        [467]   = { name = "Thorns",           auraName = "Thorns",           priority = 5 },
+        [1126]  = { name = "Mark of the Wild", auraName = "Mark of the Wild", priority = 5, minTargetLevel = 1 },
+        [21849] = { name = "Gift of the Wild", auraName = "Gift of the Wild", priority = 5, groupCast = true, minTargetLevel = 50 },
+        [467]   = { name = "Thorns",           auraName = "Thorns",           priority = 5, minTargetLevel = 6 },
     },
 
     -- [normalizedAuraName] = typeGroup -- see the file-level comment block at the top for
@@ -840,6 +898,24 @@ BuffMe_OfficialDB = {
         -- and this addon's cast-selection flow has never been built or tested for that
         -- pattern. Suggesting one here would risk a confidently-wrong recommendation,
         -- not just a silently-ignored one -- treat totems as recognize-only for now.
+        --
+        -- RE-VERIFIED (2026-12-05, static-curation initiative): this reasoning still
+        -- holds, confirmed by re-reading this exact comment before attempting to add
+        -- spellId entries for totems as part of this pass -- "add real entries" would
+        -- have meant guessing a spellId never live-confirmed on this server AND risking
+        -- a suggestion path that was never built for a no-target spell, two compounding
+        -- unconfirmed assumptions. Deliberately NOT doing that. For whenever a Shaman
+        -- totem-suggestion feature is actually built, the harvested level-learned data
+        -- (lowest confirmed classic rank, cross-checked against WhatsTraining
+        -- Classes\Shaman.lua + BuffBroker Constants.lua, both agreeing where both had
+        -- data) is recorded here for reference -- NOT wired to any minTargetLevel field
+        -- since there's no spells{} entry for it to attach to yet:
+        --   Strength of Earth Totem: level 10   Stoneskin Totem: level 4
+        --   Mana Spring Totem: level 26          Healing Stream Totem: level 20
+        --   Searing Totem: level 10              Flametongue Totem: level 28
+        --   Windfury Totem: level 32             Totem of Wrath: level 50 (BuffBroker only)
+        --   Wrath of Air Totem: level 64 (BuffBroker only -- absent from WhatsTraining,
+        --     a TBC-era totem that may not exist in this client's classic-era kit)
         manaspringtotem      = "watertotems",
         healingstreamtotem   = "watertotems",
         stoneskintotem       = "earthtotems",

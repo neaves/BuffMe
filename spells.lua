@@ -406,6 +406,39 @@ end
 -- realm-agnostic bucket, only per-realm ones populated by hand (see SpellDB.lua header).
 -- A realm with no baseline entry yet (including any Wildcard realm) simply merges nothing
 -- and falls back to pure Learn Mode discovery.
+-- Returns true if `normalName` (a normalized aura name, see BuffMe_NormalizeName) is
+-- part of the curated official database for this realm -- its typeGroup membership is
+-- authoritative and fixed, and must never be touched by a live-learning heuristic
+-- (static-curation initiative, 2026-12-05; see CLAUDE.md/project memory for the full
+-- rationale: WoW Forever is a static ruleset, so a hand-curated, source-verified
+-- database is strictly more reliable than runtime inference for anything in scope).
+-- Checks the OFFICIAL auraToTypeGroup table directly, not the character's own live-
+-- merged copy, which could already contain a stale bad merge this guard exists to
+-- prevent from ever recurring (e.g. "Flash of Light" merged into "auras" -- see
+-- curatedTypeGroupRepairV2 below for the one-time cleanup of damage already done).
+function BuffMe_IsCurated(normalName)
+    if not normalName or not BuffMe_OfficialDB then return false end
+    local official = BuffMe_OfficialDB[GetRealmName()]
+    if not official or not official.auraToTypeGroup then return false end
+    return official.auraToTypeGroup[normalName] ~= nil
+end
+
+-- Same idea as BuffMe_IsCurated, but checks a typeGroup NAME directly (e.g. "blessings")
+-- rather than one aura's membership -- true if ANY curated aura maps into this
+-- typeGroup in the official database. Used to stop an unrelated/unknown buff from
+-- being sig-matched INTO a curated typeGroup (optimizer.lua's effect-group discovery
+-- path) -- a curated typeGroup's real membership is closed by the official data, not
+-- open to live addition.
+function BuffMe_IsCuratedTypeGroup(typeGroup)
+    if not typeGroup or not BuffMe_OfficialDB then return false end
+    local official = BuffMe_OfficialDB[GetRealmName()]
+    if not official or not official.auraToTypeGroup then return false end
+    for _, tg in pairs(official.auraToTypeGroup) do
+        if tg == typeGroup then return true end
+    end
+    return false
+end
+
 function BuffMe_LoadOfficialDB()
     local official = BuffMe_OfficialDB and BuffMe_OfficialDB[GetRealmName()]
     if not official then return end
@@ -445,7 +478,7 @@ function BuffMe_LoadOfficialDB()
     -- no separate one-time-repair bookkeeping is needed; it keeps healing this class of
     -- mismatch for any other spell, not just this one.
     for _, off in pairs(official.spells or {}) do
-        if off.selfOnly or off.partyOnly or off.ineligible or off.manaOnly or off.rank then
+        if off.selfOnly or off.partyOnly or off.ineligible or off.manaOnly or off.rank or off.minTargetLevel then
             for _, entry in pairs(BuffMeCharDB.spells) do
                 if entry.name == off.name then
                     if off.selfOnly and not entry.selfOnly then
@@ -469,6 +502,14 @@ function BuffMe_LoadOfficialDB()
                     end
                     if off.rank and not entry.rank then
                         entry.rank = off.rank
+                    end
+                    -- minTargetLevel (2026-12-05, static-curation initiative): the
+                    -- floor below which this spell is never suggested for a target,
+                    -- since this server has no lower-rank spellId to fall back to --
+                    -- see SpellDB.lua's comment on the Blessing entries for the full
+                    -- reasoning. Same by-name backstop as every field above.
+                    if off.minTargetLevel and not entry.minTargetLevel then
+                        entry.minTargetLevel = off.minTargetLevel
                     end
                 end
             end
@@ -900,6 +941,48 @@ function BuffMe_InitDB()
         BuffMeCharDB.curatedTypeGroupRepairV2 = true
     end
 
+    -- One-time repair (2026-12-05, static-curation initiative): forcibly re-pin every
+    -- curated aura's live `auraToTypeGroup` entry to match the official database
+    -- exactly, even if a live heuristic had already filed it under some OTHER
+    -- (non-official) typeGroup name entirely. V1/V2 above only clean members found
+    -- INSIDE an already-correct official typeGroup key -- they can't fix the case
+    -- where the aura's own typeGroup POINTER itself is wrong (e.g. merged into a
+    -- live-discovered typeGroup that was never one of the curated names at all).
+    -- Gap-fill-only merging (BuffMe_LoadOfficialDB) can never do this on its own, by
+    -- design -- see that function's own header comment -- so this has to be an
+    -- explicit overwrite-if-curated pass. This is the enforcement half of the
+    -- "fully disable live-learning for curated spells" decision: BuffMe_IsCurated's
+    -- guards (BuffMe.lua/spells.lua, this session) stop new damage; this repair
+    -- undoes whatever damage already happened before those guards existed.
+    if not BuffMeCharDB.curatedPinRepairV1 then
+        local official = BuffMe_OfficialDB and BuffMe_OfficialDB[GetRealmName()]
+        if official and official.auraToTypeGroup then
+            for normalAura, officialTG in pairs(official.auraToTypeGroup) do
+                local liveTG = BuffMeCharDB.auraToTypeGroup[normalAura]
+                if liveTG and liveTG ~= officialTG then
+                    local wrongMembers = BuffMeCharDB.typeGroupMembers[liveTG]
+                    if wrongMembers then
+                        for i = #wrongMembers, 1, -1 do
+                            if wrongMembers[i] == normalAura then table.remove(wrongMembers, i) end
+                        end
+                    end
+                    BuffMeCharDB.auraToTypeGroup[normalAura] = officialTG
+                    BuffMeCharDB.typeGroupMembers[officialTG] = BuffMeCharDB.typeGroupMembers[officialTG] or {}
+                    local found = false
+                    for _, m in ipairs(BuffMeCharDB.typeGroupMembers[officialTG]) do
+                        if m == normalAura then found = true; break end
+                    end
+                    if not found then
+                        table.insert(BuffMeCharDB.typeGroupMembers[officialTG], normalAura)
+                    end
+                    BuffMe_Debug("Repair: re-pinned \"" .. normalAura .. "\" from typeGroup \"" ..
+                        liveTG .. "\" to official \"" .. officialTG .. "\"")
+                end
+            end
+        end
+        BuffMeCharDB.curatedPinRepairV1 = true
+    end
+
     -- One-time repair (2026-12-05, user report: Blessing of Kings/Wisdom still not
     -- offered even after the "someone else's blessing shouldn't block ours" fix in
     -- GetNextCast -- debug now said "global-singleton typeGroup already covered
@@ -1255,6 +1338,10 @@ function BuffMe_RecordCandidatePair(nameA, nameB, unit)
     local tgA = BuffMeCharDB.auraToTypeGroup[BuffMe_NormalizeName(nameA)]
     local tgB = BuffMeCharDB.auraToTypeGroup[BuffMe_NormalizeName(nameB)]
     if tgA and tgA == tgB then return end
+    -- CURATED GUARD (2026-12-05): a curated spell's typeGroup is fixed by the
+    -- official database -- there is nothing to "review" for it, so don't even queue
+    -- the pair (keeps the review queue focused on genuinely open questions).
+    if BuffMe_IsCurated(BuffMe_NormalizeName(nameA)) or BuffMe_IsCurated(BuffMe_NormalizeName(nameB)) then return end
 
     for _, p in ipairs(BuffMeCharDB.candidatePairs) do
         if p.key == key then

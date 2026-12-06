@@ -850,7 +850,17 @@ frame:SetScript("OnEvent", function(self, event, ...)
         -- generalized to any tracked unit, not just the player. Require keyword overlap:
         -- exclusive stances that replace each other but provide different effects share no
         -- keywords and must not be merged.
-        if #gained == 1 and #lost == 1 and gained[1] ~= lost[1] and BuffMe_KeywordOverlap(lost[1], gained[1]) then
+        --
+        -- CURATED GUARD (2026-12-05, static-curation initiative): this exact heuristic
+        -- is what merged "Flash of Light" (a heal) into the Paladin "auras" typeGroup
+        -- this session -- a false positive from an unrelated heal landing in the same
+        -- timing window as an aura swap. Either side of a swap being a curated spell
+        -- (BuffMe_IsCurated, spells.lua) now skips the merge entirely: a curated
+        -- spell's typeGroup is fixed by the official database, so there is nothing
+        -- here for live inference to correct or improve, only something for it to
+        -- break.
+        if #gained == 1 and #lost == 1 and gained[1] ~= lost[1] and BuffMe_KeywordOverlap(lost[1], gained[1])
+        and not BuffMe_IsCurated(BuffMe_NormalizeName(lost[1])) and not BuffMe_IsCurated(BuffMe_NormalizeName(gained[1])) then
             BuffMe_Debug("Buff swap (diff) on " .. unit .. ": \"" .. lost[1] .. "\" → \"" ..
                 gained[1] .. "\" — merging typeGroups")
             BuffMe_MergeTypeGroups(lost[1], gained[1])
@@ -887,7 +897,15 @@ frame:SetScript("OnEvent", function(self, event, ...)
                     recentlyLost[otherUnit] = nil
                     local normalAura = BuffMe_NormalizeName(auraName)
                     local tg = BuffMeCharDB.auraToTypeGroup[normalAura] or normalAura
-                    if not BuffMeCharDB.globalTypeGroups[tg] and not IsOwnCastableTypeGroup(tg) then
+                    -- CURATED GUARD (2026-12-05): IsOwnCastableTypeGroup only catches
+                    -- a typeGroup we've already LEARNED a sibling spell for -- a
+                    -- curated typeGroup we haven't personally cast yet (e.g. a fresh
+                    -- character, or any member besides the one that just "moved")
+                    -- would slip past it. BuffMe_IsCurated checks the OFFICIAL database
+                    -- directly, so it still catches this even with zero live-learned
+                    -- siblings.
+                    if not BuffMeCharDB.globalTypeGroups[tg] and not IsOwnCastableTypeGroup(tg)
+                    and not BuffMe_IsCurated(normalAura) then
                         BuffMeCharDB.globalTypeGroups[tg] = true
                         BuffMe_Debug("Global-singleton detected: \"" .. auraName .. "\" moved from " ..
                             otherUnit .. " to " .. unit .. " — typeGroup \"" .. tg .. "\" is now party-wide")

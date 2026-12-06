@@ -151,7 +151,16 @@ local function ScanPartyAuras()
                         local sig, value = BuffMe_GetUnitBuffInfo(unit, i)
                         if sig and sig ~= "" then
                             local egEntry, matchedSig = BuffMe_FindEffectGroup(sig)
-                            if egEntry then
+                            -- CURATED GUARD (2026-12-05): this path only ever runs for
+                            -- an aura that ISN'T one of our own known castable spells
+                            -- (see ownSpellAuraNames above), so it can't directly
+                            -- mis-file a curated spell we already know. Still refuse to
+                            -- sig-match an unrelated buff INTO a curated typeGroup
+                            -- (e.g. a foreign effect coincidentally sharing a tooltip
+                            -- sig with something registered under "blessings") -- a
+                            -- curated typeGroup's real membership is closed, by design.
+                            -- BuffMe_IsCuratedTypeGroup, spells.lua.
+                            if egEntry and not BuffMe_IsCuratedTypeGroup(egEntry.typeGroup) then
                                 BuffMe_RegisterAuraInTypeGroup(buffName, egEntry.typeGroup)
                                 BuffMe_RegisterInEffectGroup(matchedSig, egEntry.typeGroup, normalName, buffName, value)
                                 typeGroup = egEntry.typeGroup
@@ -277,6 +286,15 @@ local function SelectSpellForGroup(typeGroup, unit, knownSpells, coveredSigs)
     local targetName   = UnitName(unit)
     local preferredKey = BuffMe_GetPreferredSpellKey(typeGroup, targetName)
 
+    -- For minTargetLevel suppression below (2026-12-05, static-curation initiative).
+    -- A nil/<=0 level is treated as "unknown, don't suppress" -- conservative in the
+    -- OPPOSITE direction from IsUsableCandidate's "unknown, exclude" convention
+    -- elsewhere in this file: here, suppressing is the safety behavior for a
+    -- CONFIRMED too-low level, not the default for an unreadable one, so an unknown
+    -- level should fall through to "allow" rather than wrongly block a legitimate cast.
+    local unitLevel = UnitLevel(unit)
+    if not unitLevel or unitLevel <= 0 then unitLevel = nil end
+
     local preferred        = nil
     local groupCastPick    = nil
     local groupCastPriority = -1
@@ -295,8 +313,16 @@ local function SelectSpellForGroup(typeGroup, unit, knownSpells, coveredSigs)
         -- SelectSpellForGroup -- BuffMe_GetNextCast's party/target queue AND
         -- BuffMe_GetBestCastForUnit's Clique/hover path -- since they share this
         -- function rather than duplicating the filter.
+        -- Min-target-level spells (static-curation initiative, 2026-12-05): this
+        -- server collapses every multi-rank classic buff to ONE castable spellId, so
+        -- there's no lower rank to fall back to for a too-low-level target the way
+        -- classic WoW would -- "downranking" isn't possible here. Per explicit user
+        -- decision, suppress the suggestion entirely for a target below
+        -- `entry.minTargetLevel` rather than offering it anyway. `unitLevel` is
+        -- computed once above, outside this loop.
         if not (entry.selfOnly and unit ~= "player") and not (entry.partyOnly and not IsPartyUnit(unit))
-        and not (entry.manaOnly and UnitPowerType(unit) ~= 0) then
+        and not (entry.manaOnly and UnitPowerType(unit) ~= 0)
+        and not (entry.minTargetLevel and unitLevel and unitLevel < entry.minTargetLevel) then
             local normalAura = BuffMe_NormalizeName(entry.auraName)
             local entryTG    = BuffMeCharDB.auraToTypeGroup[normalAura] or normalAura
             if entryTG == typeGroup then

@@ -288,7 +288,15 @@ local function SelectSpellForGroup(typeGroup, unit, knownSpells, coveredSigs)
         -- cast on party members — skip them when evaluating non-player units.
         -- Party-only spells (rejected by the server on non-party targets — see
         -- BuffMe_MarkPartyOnly) are never offered for a non-party unit token.
-        if not (entry.selfOnly and unit ~= "player") and not (entry.partyOnly and not IsPartyUnit(unit)) then
+        -- Mana-only spells (e.g. Blessing of Wisdom, Divine Spirit -- both grant mana
+        -- regen) are never offered to a unit whose power type isn't Mana (0) -- a
+        -- Rogue/Warrior/feral Druid/etc. gets nothing out of either, confirmed user
+        -- request (2026-12-05). This one check covers BOTH callers of
+        -- SelectSpellForGroup -- BuffMe_GetNextCast's party/target queue AND
+        -- BuffMe_GetBestCastForUnit's Clique/hover path -- since they share this
+        -- function rather than duplicating the filter.
+        if not (entry.selfOnly and unit ~= "player") and not (entry.partyOnly and not IsPartyUnit(unit))
+        and not (entry.manaOnly and UnitPowerType(unit) ~= 0) then
             local normalAura = BuffMe_NormalizeName(entry.auraName)
             local entryTG    = BuffMeCharDB.auraToTypeGroup[normalAura] or normalAura
             if entryTG == typeGroup then
@@ -317,6 +325,18 @@ local function SelectSpellForGroup(typeGroup, unit, knownSpells, coveredSigs)
                     if p > fallbackPriority then
                         fallbackPriority = p
                         fallback         = entry
+                    elseif p == fallbackPriority and fallback then
+                        -- Tie-break WITHIN a typeGroup only -- `rank` never affects
+                        -- `priority` itself (still a flat 5 for every spell in this
+                        -- addon, so cross-typeGroup urgency is untouched), it only
+                        -- decides which SAME-typeGroup candidate wins when nothing
+                        -- else does. CONFIRMED user request (2026-12-05): Blessings
+                        -- should default to Kings > Wisdom > Might when no per-target
+                        -- preference (BuffMe_GetPreferredSpellKey) is recorded yet --
+                        -- see SpellDB.lua's `rank` field on those three.
+                        if (entry.rank or 0) > (fallback.rank or 0) then
+                            fallback = entry
+                        end
                     end
                     if entry.groupCast and p > groupCastPriority then
                         groupCastPriority = p
@@ -417,9 +437,23 @@ function BuffMe_GetNextCast()
                     if egEntry and egEntry.typeGroup then
                         partiallyCoveredTG[egEntry.typeGroup] = true
                     end
-                else
+                elseif auraData.caster == "player" then
                     coveredTG[auraData.typeGroup] = true
                 end
+                -- CORRECTED 2026-12-05 (user, after the first pass at this fix tried
+                -- to treat a foreign-cast blessing as "partial" coverage -- still
+                -- wrong): a target can carry a blessing from EVERY paladin buffing
+                -- them simultaneously, one each -- the real rule is "only one from a
+                -- given caster," not "only one, period." Renault had only another
+                -- paladin's Blessing of Might (no Wisdom, no Kings), and this used to
+                -- treat the whole "blessings" typeGroup as fully covered regardless of
+                -- who cast it, so Handsome's own blessing was never even considered.
+                -- A buff some OTHER caster provided says nothing about whether OUR OWN
+                -- cast in the same typeGroup is needed -- it's a fully independent,
+                -- additive slot from our perspective, not a partial fill -- so it's
+                -- deliberately not recorded anywhere above (no coveredTG, no
+                -- partiallyCoveredTG discount either). Only OUR OWN prior cast
+                -- (caster == "player") actually occupies our one slot in this typeGroup.
             end
 
             -- Player/party units never got the same "what did we scan" trace target did
@@ -571,9 +605,14 @@ function BuffMe_GetBestCastForUnit(unit)
         local effectSig  = (casterUnit ~= "player") and effectSigByNorm[normalName] or nil
         if effectSig then
             coveredSigs[effectSig] = true
-        else
+        elseif casterUnit == "player" then
             coveredTG[typeGroup] = true
         end
+        -- A known spell of ours cast by someone ELSE (e.g. another paladin's Blessing
+        -- of Might) does NOT fully cover its typeGroup here either -- same fix as
+        -- BuffMe_GetNextCast's identical bug (see its own comment, 2026-12-05). Simply
+        -- not marking coveredTG lets SelectSpellForGroup still offer our own
+        -- (possibly more suitable) member of the same typeGroup below.
         if casterUnit == "player" then
             unitPlayerAuras[normalName] = true
         end

@@ -134,7 +134,8 @@ end
 -- matching below. Deliberately NOT cleared the moment one unit resolves it — a single
 -- raid-wide "Greater X" cast needs multiple tracked units' UNIT_AURA events, arriving across
 -- real seconds (see GROUP_CAST_WINDOW), to each match against the same pendingCast.
-local pendingCast = nil  -- { name, spellId, targetUnit, startTime }
+local pendingCast = nil  -- { name, spellId, targetUnit, startTime, instanceId }
+local nextCastInstanceId = 0  -- see AccumulateGroupCast below for why this exists
 
 local playerBuffCache = {}   -- [buffName] = true; tracks current player buffs for diff
 
@@ -144,8 +145,8 @@ local playerBuffCache = {}   -- [buffName] = true; tracks current player buffs f
 -- client framerate) — kept as the shared window for both pendingCast matching and
 -- group-cast GUID accumulation below.
 local GROUP_CAST_WINDOW = 3
-local pendingGroupCastGUIDs = {}  -- [spellName] = { [guid] = true, ... }
-local pendingGroupCastStart = {}  -- [spellName] = GetTime() when its gcSet was first created
+local pendingGroupCastGUIDs = {}  -- [accumKey] = { [guid] = true, ... }
+local pendingGroupCastStart = {}  -- [accumKey] = GetTime() when its gcSet was first created
 
 -- recentlyLost: [unit] = { name = auraName, time = GetTime() } — last buff name lost by each
 -- tracked unit, within GROUP_CAST_WINDOW. Replaces CLEU's pendingRemovals cross-matching for
@@ -154,14 +155,30 @@ local pendingGroupCastStart = {}  -- [spellName] = GetTime() when its gcSet was 
 -- the server only allows one live instance of it anywhere).
 local recentlyLost = {}
 
-local function AccumulateGroupCast(spellId, spellName, destGUID, playerGUID)
-    if not (spellId and spellName and destGUID) then return end
+-- CONFIRMED BUG (2026-12-03, user report: Blessing of Wisdom got permanently stuck
+-- groupCast=true, causing it to always win over Kings/Might and always force-cast on
+-- "player" regardless of which unit's slot was actually empty -- see SelectSpellForGroup
+-- in optimizer.lua, which always prefers a groupCast sibling). Root cause: this used to
+-- key pendingGroupCastGUIDs purely by spellName across a rolling 3-second window, with no
+-- way to tell one real multi-target splash cast apart from two ordinary SEPARATE
+-- single-target casts of the same spell to different units within 3 seconds of each
+-- other -- exactly what happens buffing yourself, then immediately buffing a party
+-- member. Both looked identical: "spell X landed on 2+ distinct GUIDs within the
+-- window, one of them being the player." Fix: key the accumulator by (spellName,
+-- instanceId) instead, where instanceId identifies ONE actual cast attempt (set on
+-- pendingCast when UNIT_SPELLCAST_SUCCEEDED fires, see nextCastInstanceId above) -- so
+-- two separate casts, even of the same spell seconds apart, never share a bucket, while
+-- a genuine single raid-wide cast (one pendingCast, several UNIT_AURA confirmations as
+-- it lands on each recipient) still correctly accumulates under the same key.
+local function AccumulateGroupCast(spellId, spellName, destGUID, playerGUID, instanceId)
+    if not (spellId and spellName and destGUID and instanceId) then return end
     if BuffMe_SafeBool(UnitExists("pet")) and destGUID == UnitGUID("pet") then return end
-    local gcSet = pendingGroupCastGUIDs[spellName]
+    local accumKey = spellName .. "#" .. tostring(instanceId)
+    local gcSet = pendingGroupCastGUIDs[accumKey]
     if not gcSet then
         gcSet = {}
-        pendingGroupCastGUIDs[spellName] = gcSet
-        pendingGroupCastStart[spellName] = GetTime()
+        pendingGroupCastGUIDs[accumKey] = gcSet
+        pendingGroupCastStart[accumKey] = GetTime()
     end
     gcSet[destGUID] = true
     if gcSet[playerGUID] then
@@ -461,6 +478,16 @@ local function ScheduleRescan()
 end
 
 function BuffMe_ForceRefresh()
+    -- Entirely idle during combat by design, same as every piece RefreshUI calls
+    -- (BuffMe_UpdateBadge/UpdatePreviewIcons/RefreshPanel all already no-op in combat
+    -- on their own -- see their own comments in ui.lua) -- but checked HERE too,
+    -- one single early return, rather than relying on each of those to skip their
+    -- own work. Matters now that PLAYER_TARGET_CHANGED calls this directly instead
+    -- of going through the throttled OnUpdate path (which already skipped all of
+    -- this in combat): rapid retargeting mid-fight would otherwise still pay for 4
+    -- function calls + a GetTime() every single switch, for work that was always
+    -- going to immediately bail out anyway.
+    if inCombat then return end
     lastRefreshTime = GetTime()
     RefreshUI()
 end
@@ -641,7 +668,7 @@ local function ResolvePendingCastOnUnit(unit, auraName)
 
     local destGUID = UnitGUID(unit)
     if destGUID then
-        AccumulateGroupCast(sid, pending.name, destGUID, UnitGUID("player"))
+        AccumulateGroupCast(sid, pending.name, destGUID, UnitGUID("player"), pending.instanceId)
     end
 
     if isNew then
@@ -687,6 +714,19 @@ frame:SetScript("OnEvent", function(self, event, ...)
             BuffMe_InitDB()
             if BuffMe_UpdateLockIcon then BuffMe_UpdateLockIcon() end
             if BuffMe_ApplyScale     then BuffMe_ApplyScale(BuffMeDB.uiScale or 1.0) end
+            -- Edit Mode (EditMode.lua): register with LibLayoutSettings-1.0 first --
+            -- if a HUD layout already owns the button, this applies its stored
+            -- position/look immediately (via BuffMe_SetPosition/BuffMe_SetLookOverride).
+            -- Refreshing size/font afterward is correct either way, since
+            -- BuffMe_GetLook already reflects whatever RegisterFrame just applied.
+            -- BuffMeDB.pos only gets applied here when nothing claimed the button --
+            -- otherwise it would stomp the layout's own position right after setup.
+            if BuffMe_SetupEditMode    then BuffMe_SetupEditMode() end
+            if BuffMe_RefreshButtonSize then BuffMe_RefreshButtonSize() end
+            if BuffMe_RefreshFontSize   then BuffMe_RefreshFontSize() end
+            if BuffMeDB.pos and not (BuffMe_EditMode_Owns and BuffMe_EditMode_Owns()) and BuffMe_SetPosition then
+                BuffMe_SetPosition(BuffMeDB.pos.point, BuffMeDB.pos.relativePoint, BuffMeDB.pos.x, BuffMeDB.pos.y)
+            end
             -- ui.lua keeps its own separate `inCombat` local (defaults false) only ever
             -- updated via this call -- sync it to the real live state right away so a
             -- combat-time reload shows "In Combat" immediately instead of waiting for
@@ -777,10 +817,24 @@ frame:SetScript("OnEvent", function(self, event, ...)
 
         -- Self-only redirect: pendingCast was aimed at someone else, but the buff landed on
         -- (or stayed on) "player" instead/as well — e.g. a toggle like "Boon of the Bear".
+        --
+        -- CONFIRMED BUG (2026-12-03, user report: Blessing of Kings/Might kept getting
+        -- permanently re-stuck selfOnly=true even AFTER paladinBlessingSelfOnlyRepairV1
+        -- one-time-cleared it — the data repair kept getting silently undone). Root
+        -- cause: the `#gained == 1` fallback below fires on ANY single buff gained on
+        -- "player" while some unrelated cast is still pending on someone else — not just
+        -- a same-cast side effect. Casting Kings on a party member, then picking up any
+        -- other single buff on yourself shortly after (a proc, food, a mount, anything)
+        -- within the pendingCast window was enough to misreport Kings as landing on the
+        -- caster, permanently flagging it selfOnly. Tightened: the fallback now only
+        -- fires for an aura BuffMe has never seen before (not in nameToKey) — i.e. a
+        -- genuinely unidentified toggle effect, the actual case this was meant to catch
+        -- — not a coincidental gain of some OTHER already-known, already-distinct buff.
         if unit == "player" and pendingCast and pendingCast.targetUnit
         and pendingCast.targetUnit ~= "player" then
             for _, auraName in ipairs(gained) do
-                if auraName == pendingCast.name or #gained == 1 then
+                local isUnknownAura = not (BuffMeCharDB.nameToKey and BuffMeCharDB.nameToKey[auraName])
+                if auraName == pendingCast.name or (#gained == 1 and isUnknownAura) then
                     local sid = pendingCast.spellId
                         or (BuffMeCharDB.nameToKey and BuffMeCharDB.nameToKey[pendingCast.name])
                     if sid and BuffMe_MarkSelfOnly(sid) then
@@ -804,13 +858,36 @@ frame:SetScript("OnEvent", function(self, event, ...)
 
         -- Global-singleton relocation: a gained name here was lost on a DIFFERENT unit
         -- within the window — the server only allows one live instance of it anywhere.
+        --
+        -- CONFIRMED BUG (2026-12-05, user correction + GetNextCast's own coverage fix
+        -- earlier this session): this heuristic wrongly learned "blessings" (and almost
+        -- certainly "auras") as a global singleton. The real event was almost certainly
+        -- coincidence, not a relocation — a paladin's own Blessing of Might faded on one
+        -- unit (expiry/overwrite) at roughly the same moment a DIFFERENT paladin's
+        -- Blessing of Kings/aura landed on someone else; same typeGroup, same-ish
+        -- timing, unrelated casters. Any typeGroup that at least one of OUR OWN known
+        -- spells belongs to can, by definition, never be a true one-instance-anywhere
+        -- effect — we can independently cast our own copy onto any target regardless of
+        -- what's already out there, so an apparent "move" is always just two
+        -- independent instances of a same-name buff, never a real relocation. Guard
+        -- here so this can't be mis-learned again; see
+        -- globalTypeGroupsRepairV1 (spells.lua) for clearing anything already stuck.
+        local function IsOwnCastableTypeGroup(typeGroup)
+            for _, entry in pairs(BuffMeCharDB.spells) do
+                local normalAura = BuffMe_NormalizeName(entry.auraName)
+                if (BuffMeCharDB.auraToTypeGroup[normalAura] or normalAura) == typeGroup then
+                    return true
+                end
+            end
+            return false
+        end
         for _, auraName in ipairs(gained) do
             for otherUnit, info in pairs(recentlyLost) do
                 if otherUnit ~= unit and info.name == auraName then
                     recentlyLost[otherUnit] = nil
                     local normalAura = BuffMe_NormalizeName(auraName)
                     local tg = BuffMeCharDB.auraToTypeGroup[normalAura] or normalAura
-                    if not BuffMeCharDB.globalTypeGroups[tg] then
+                    if not BuffMeCharDB.globalTypeGroups[tg] and not IsOwnCastableTypeGroup(tg) then
                         BuffMeCharDB.globalTypeGroups[tg] = true
                         BuffMe_Debug("Global-singleton detected: \"" .. auraName .. "\" moved from " ..
                             otherUnit .. " to " .. unit .. " — typeGroup \"" .. tg .. "\" is now party-wide")
@@ -854,7 +931,14 @@ frame:SetScript("OnEvent", function(self, event, ...)
         else
             BuffMe_Debug("Target cleared")
         end
-        ScheduleRescan()
+        -- CONFIRMED (2026-12-04, user report: 1-2s "lag" between targeting someone and
+        -- the suggestion updating): ScheduleRescan() just sets a flag that the OnUpdate
+        -- throttle (REFRESH_THROTTLE, 2s) only drains on its next tick -- fine for
+        -- burst-prone events (UNIT_AURA storms, roster churn), but a target change is one
+        -- deliberate action, not a burst, so batching it the same way just adds latency
+        -- with nothing to protect against. BuffMe_ForceRefresh() bypasses the throttle
+        -- and recomputes the suggestion immediately, same as a real buff landing does.
+        BuffMe_ForceRefresh()
 
     elseif event == "PLAYER_REGEN_DISABLED" then
         inCombat = true
@@ -1010,11 +1094,13 @@ frame:SetScript("OnEvent", function(self, event, ...)
             -- global-singleton) to this confirmed cast. Always queue it — with CLEU gone,
             -- UNIT_AURA is now the only confirmation source for every spell, not just
             -- previously-"CLEU-less" ones.
+            nextCastInstanceId = nextCastInstanceId + 1
             pendingCast = {
                 name      = spellName,
                 spellId   = spellID,
                 targetUnit = lastCastAttempt and lastCastAttempt.unit,
                 startTime = GetTime(),
+                instanceId = nextCastInstanceId,
             }
         end
     end

@@ -1,0 +1,24 @@
+<Bindings>
+    <!--
+        Shows up as "Buff Me" > "Cast next suggested buff" under Key Bindings > AddOns.
+        BINDING_HEADER_BUFFME / BINDING_NAME_BUFFME_CASTNEXT are set in ui.lua, next to
+        BuffMeButton's own creation.
+
+        FIXED 2026-12-05 (two iterations): BuffMeButton:Click("LeftButton") alone
+        silently did NOT cast anything. First theory (matching the "useOnKeyDown" edge
+        via BuffMe_GetActionButtonUseKeyDown()) was wrong too, confirmed via
+        BuffMeCharDB.castButtonDiagnostics: a scripted :Click()/"/click" can ONLY ever
+        synthesize the UP edge, no matter what argument you pass it, so there is no way
+        to script a DOWN-edge click at all. ui.lua now permanently forces this button's
+        protected dispatch to the UP edge ("useOnKeyDown" = false, not CVar-matched),
+        which both a real click and a plain scripted :Click() can reliably trigger, so
+        the plain call below needs no edge argument anymore.
+
+        Note for future edits: XML comments cannot contain two hyphens in a row anywhere
+        in the body (only immediately before the closing "-->"), unlike this codebase's
+        usual Lua "--" comment style. That's what broke this file the first time.
+    -->
+    <Binding name="BUFFME_CASTNEXT" category="BINDING_HEADER_BUFFME">
+        BuffMeButton:Click("LeftButton")
+    </Binding>
+</Bindings>

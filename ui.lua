@@ -6,11 +6,24 @@ local lastBadgeCount = 0
 local ROW_HEIGHT     = 18
 local PANEL_WIDTH    = 280
 local FADE_TIME      = CHAT_FRAME_FADE_TIME or 0.5
-local BUTTON_HEIGHT  = 30
 local TITLE_HEIGHT   = 16
 local ICON_STEP      = 30   -- 28px icon + 2px gap
-local BTN_WIDTH      = 90
 local ICON_MARGIN    = 2    -- left margin when any icon is shown
+
+-- Button height/width/font size are mutable (not the plain constants they used to
+-- be) so Edit Mode (EditMode.lua) and the options panel can resize the button live.
+-- DEFAULT_* are what "Reset Appearance"-equivalent logic and BuffMe_InitDB's
+-- (spells.lua) BuffMeDB defaults fall back to; the current applied values are
+-- BUTTON_HEIGHT/BTN_WIDTH/fontSize below, kept in sync by BuffMe_RefreshButtonSize/
+-- BuffMe_RefreshFontSize.
+local DEFAULT_BUTTON_HEIGHT = 30
+local DEFAULT_BUTTON_WIDTH  = 90
+local BUTTON_HEIGHT  = DEFAULT_BUTTON_HEIGHT
+local BTN_WIDTH      = DEFAULT_BUTTON_WIDTH
+
+-- Default on-screen anchor, shared by BuffMe_ResetPosition (options panel) and
+-- BuffMe_GetDefaultPosition (EditMode.lua's "resetPosition" row).
+local DEFAULT_POINT, DEFAULT_RELPOINT, DEFAULT_X, DEFAULT_Y = "BOTTOM", "CENTER", 0, -215
 
 -- ── Container: encloses both title tab and button ─────────────────────────────
 -- Sized to cover the full hover area so IsMouseOver() stays true while the
@@ -23,7 +36,7 @@ container:SetMovable(true)
 container:EnableMouse(true)
 container:RegisterForDrag("LeftButton")
 -- Anchor so the button portion sits at the same screen position as before
-container:SetPoint("BOTTOM", UIParent, "CENTER", 0, -215)
+container:SetPoint(DEFAULT_POINT, UIParent, DEFAULT_RELPOINT, DEFAULT_X, DEFAULT_Y)
 
 -- ── Title tab (alpha 0; fades in on hover — mirrors StopwatchTabFrame) ────────
 
@@ -170,7 +183,7 @@ end)
 -- :SetText works on any bare Button regardless of template (core Button widget API).
 local mainButton = CreateFrame("Button", "BuffMeButton", container, "SecureActionButtonTemplate,BackdropTemplate")
 mainButton:SetHeight(BUTTON_HEIGHT)
-mainButton:SetWidth(90)
+mainButton:SetWidth(BTN_WIDTH)
 mainButton:SetPoint("BOTTOMRIGHT", container, "BOTTOMRIGHT", 0, 0)
 -- CONFIRMED (2026-11-29) via ForeverOneButton reference code + public Blizzard docs
 -- (Warcraft Wiki "SecureActionButtonTemplate"/"CVar ActionButtonUseKeyDown", and the
@@ -178,18 +191,30 @@ mainButton:SetPoint("BOTTOMRIGHT", container, "BOTTOMRIGHT", 0, 0)
 -- buttons to dispatch the protected action on ONE specific edge (down by default) even
 -- when both are registered -- a button registered for only the other edge (we had only
 -- "LeftButtonUp"/"RightButtonUp") never receives that dispatch at all, silently, no
--- error. Fix: register both edges and explicitly set the per-button "useOnKeyDown"
--- attribute (supported since 11.1.5) so this button always dispatches correctly
--- regardless of the CVar's current value -- matches ForeverOneButton's Grid.lua exactly.
-local function GetActionButtonUseKeyDown()
-    if type(GetCVarBool) ~= "function" then return false end
-    local ok, value = pcall(GetCVarBool, "ActionButtonUseKeyDown")
-    return ok and value == true
-end
-local useKeyDown = GetActionButtonUseKeyDown()
+-- error. Register both edges so the Lua PreClick/OnClick scripts always run either way.
+--
+-- REVISED 2026-12-05: originally set "useOnKeyDown" to MATCH this account's
+-- ActionButtonUseKeyDown CVar (true on this account), reasoning that would make a real
+-- mouse click always hit the correct edge. It does -- but it also means the protected
+-- dispatch only ever fires on the DOWN edge, and DOWN-edge dispatch is a genuine
+-- hardware-only restriction: confirmed via BuffMeCharDB.castButtonDiagnostics that
+-- "/click BuffMeButton LeftButton down" (and the identical Lua :Click("LeftButton",
+-- true)) ALWAYS reports down=false to PreClick no matter what you ask for -- Blizzard's
+-- /click and :Click() can only ever synthesize the UP edge; there is no way to script a
+-- DOWN-edge click at all. Forcing useOnKeyDown=false instead moves the dispatch to the
+-- UP edge, which is NOT hardware-gated (every real click releases too, and this is the
+-- same up-edge dispatch every "/click <button>" click-cast macro in WoW has relied on
+-- for years) -- fixes macros/keybinds without touching real mouse-click behavior at all.
 mainButton:RegisterForClicks("AnyDown", "AnyUp")
-mainButton:SetAttribute("useOnKeyDown", useKeyDown)
+mainButton:SetAttribute("useOnKeyDown", false)
 mainButton:SetText("Buff Me!")
+
+-- Display strings for the Key Bindings > AddOns > Buff Me entry declared in Bindings.xml
+-- (file is auto-detected by filename, no TOC/XML listing needed -- confirmed pattern via
+-- Spoken's own Bindings.xml in this same AddOns folder). The binding's action just clicks
+-- this button by name, so it needs no separate handler function here.
+BINDING_HEADER_BUFFME = "Buff Me"
+BINDING_NAME_BUFFME_CASTNEXT = "Cast next suggested buff"
 
 -- Logged to SavedVariables, not just computed once at load, deliberately: ui.lua's
 -- top-level code runs BEFORE this session's real BuffMeCharDB is restored (confirmed
@@ -204,9 +229,23 @@ local function LogCastButtonDiagnostic(line)
         table.remove(BuffMeCharDB.castButtonDiagnostics, 1)
     end
 end
-mainButton:SetNormalFontObject(GameFontNormal)
-mainButton:SetHighlightFontObject(GameFontHighlight)
-mainButton:SetDisabledFontObject(GameFontDisable)
+-- Named, persistent font objects (not GameFontNormal/Highlight/Disable directly) so
+-- Edit Mode/the options panel can resize the button's text live by resizing these
+-- objects in place (CopyFontObject + SetFont) -- CreateFont with a fixed global name
+-- is idempotent (returns the existing object on every later call, same as
+-- CreateFrame), so this is safe to call again on every /reload.
+local mainButtonNormalFont    = CreateFont("BuffMeButtonNormalFont")
+local mainButtonHighlightFont = CreateFont("BuffMeButtonHighlightFont")
+local mainButtonDisabledFont  = CreateFont("BuffMeButtonDisabledFont")
+mainButtonNormalFont:CopyFontObject(GameFontNormal)
+mainButtonHighlightFont:CopyFontObject(GameFontHighlight)
+mainButtonDisabledFont:CopyFontObject(GameFontDisable)
+mainButton:SetNormalFontObject(mainButtonNormalFont)
+mainButton:SetHighlightFontObject(mainButtonHighlightFont)
+mainButton:SetDisabledFontObject(mainButtonDisabledFont)
+
+local DEFAULT_FONT_SIZE = select(2, mainButtonNormalFont:GetFont()) or 14
+local fontSize = DEFAULT_FONT_SIZE
 if mainButton.SetBackdrop then
     mainButton:SetBackdrop({
         bgFile = "Interface\\Buttons\\WHITE8X8",
@@ -391,6 +430,139 @@ local function ApplyContainerAlpha()
     container:SetAlpha(inactive and (BuffMeDB.idleOpacity or 1.0) or 1.0)
 end
 
+-- ── Edit Mode integration (EditMode.lua) ──────────────────────────────────────
+-- Two layers, exactly mirroring InFlight's own EditMode.lua (InFlight already shows
+-- up in Blizzard's HUD Edit Mode on this client, confirmed working): `look` holds
+-- whichever HUD layout's overrides currently own the button (session-only --
+-- EditMode.lua/the library persists them into that layout's storage on Save);
+-- everything else falls through to the user's own BuffMeDB settings ("profile").
+-- A setting is drawn from `look` if present there, else from BuffMeDB.
+local look = {}
+local LOOK_KEYS = { "buttonHeight", "buttonWidth", "fontSize", "showTargetIcon", "showSpellIcon" }
+
+local function ProfileLook(key)
+    if key == "buttonHeight"   then return (BuffMeDB and BuffMeDB.buttonHeight) or DEFAULT_BUTTON_HEIGHT end
+    if key == "buttonWidth"    then return (BuffMeDB and BuffMeDB.buttonWidth)  or DEFAULT_BUTTON_WIDTH  end
+    if key == "fontSize"       then return (BuffMeDB and BuffMeDB.fontSize)     or DEFAULT_FONT_SIZE     end
+    if key == "showTargetIcon" then return not BuffMeDB or BuffMeDB.showTargetIcon ~= false end
+    if key == "showSpellIcon"  then return not BuffMeDB or BuffMeDB.showSpellIcon  ~= false end
+    return nil
+end
+
+-- The value the button is currently drawn with for `key` -- EditMode.lua's GetSetting,
+-- and every read inside this file that used to go straight to BuffMeDB for one of
+-- LOOK_KEYS now goes through here instead, so an owning layout's override actually
+-- takes effect.
+function BuffMe_GetLook(key)
+    local v = look[key]
+    if v ~= nil then return v end
+    return ProfileLook(key)
+end
+
+-- Resizes the button/container to the current buttonHeight/buttonWidth look values.
+function BuffMe_RefreshButtonSize()
+    BUTTON_HEIGHT = BuffMe_GetLook("buttonHeight")
+    BTN_WIDTH     = BuffMe_GetLook("buttonWidth")
+    mainButton:SetHeight(BUTTON_HEIGHT)
+    mainButton:SetWidth(BTN_WIDTH)
+    container:SetHeight(TITLE_HEIGHT + BUTTON_HEIGHT)
+    lastLayoutState = nil   -- force BuffMe_UpdateContainerLayout to recompute width below
+    if BuffMe_UpdateContainerLayout then BuffMe_UpdateContainerLayout() end
+end
+
+-- Resizes the button's label text to the current fontSize look value, in place, on
+-- the same three persistent font objects created above -- CopyFontObject first so a
+-- change to the underlying GameFontNormal/Highlight/Disable (e.g. a UI scale change)
+-- is picked up too, not just carried over from whatever size was last applied.
+function BuffMe_RefreshFontSize()
+    fontSize = BuffMe_GetLook("fontSize")
+    mainButtonNormalFont:CopyFontObject(GameFontNormal)
+    mainButtonHighlightFont:CopyFontObject(GameFontHighlight)
+    mainButtonDisabledFont:CopyFontObject(GameFontDisable)
+    for _, fontObj in ipairs({ mainButtonNormalFont, mainButtonHighlightFont, mainButtonDisabledFont }) do
+        local path, _, flags = fontObj:GetFont()
+        fontObj:SetFont(path, fontSize, flags)
+    end
+end
+
+local function ApplyLook(key)
+    if key == "buttonHeight" or key == "buttonWidth" then
+        BuffMe_RefreshButtonSize()
+    elseif key == "fontSize" then
+        BuffMe_RefreshFontSize()
+    elseif key == "showTargetIcon" or key == "showSpellIcon" then
+        lastLayoutState = nil
+        if BuffMe_UpdateContainerLayout then BuffMe_UpdateContainerLayout() end
+        if BuffMe_UpdatePreviewIcons    then BuffMe_UpdatePreviewIcons()    end
+    end
+end
+
+-- A layout's own value for `key`, applied live but never written to BuffMeDB --
+-- EditMode.lua's SetSetting (the library calls this when it applies a stored
+-- layout's look, or while dragging/editing a setting WHILE that layout owns the
+-- button). Mirrors InFlight:SetLookOverride.
+function BuffMe_SetLookOverride(key, value)
+    look[key] = value
+    ApplyLook(key)
+end
+
+-- Drops every override and goes back to the user's own BuffMeDB settings --
+-- EditMode.lua's RestoreOwnSettings, called when no layout owns the button.
+function BuffMe_ClearLookOverrides()
+    wipe(look)
+    for _, key in ipairs(LOOK_KEYS) do
+        ApplyLook(key)
+    end
+end
+
+-- A real change to `key` -- from the options panel, or from editing this setting
+-- while no layout owns the button. Lands in BuffMeDB unless a layout currently owns
+-- the button, in which case it becomes that layout's override instead (the library
+-- persists it into that layout's storage on Save). Mirrors InFlight:SetLook.
+function BuffMe_SetLook(key, value)
+    if BuffMe_EditMode_Owns and BuffMe_EditMode_Owns() then
+        look[key] = value
+    else
+        BuffMeDB[key] = value
+        look[key] = nil
+    end
+    ApplyLook(key)
+end
+
+local function ApplyPosition(point, relativePoint, x, y)
+    container:ClearAllPoints()
+    container:SetPoint(point, UIParent, relativePoint, x, y)
+end
+
+-- Current on-screen position, for EditMode.lua's GetPosition.
+function BuffMe_GetPosition()
+    local point, _, relPoint, x, y = container:GetPoint(1)
+    return point or DEFAULT_POINT, relPoint or DEFAULT_RELPOINT, x or DEFAULT_X, y or DEFAULT_Y
+end
+
+function BuffMe_GetDefaultPosition()
+    return DEFAULT_POINT, DEFAULT_RELPOINT, DEFAULT_X, DEFAULT_Y
+end
+
+-- Session-only position while a layout owns the button -- EditMode.lua's SetPosition
+-- (applying a stored layout's position, or dragging while that layout is active).
+-- Never touches BuffMeDB.pos. Mirrors BuffMe_SetLookOverride.
+function BuffMe_SetPosition(point, relativePoint, x, y)
+    ApplyPosition(point, relativePoint, x, y)
+end
+
+-- A real position change -- BuffMeDB.pos, unless a layout currently owns the button
+-- (then it's that layout's position instead, persisted by the library on Save).
+-- Mirrors BuffMe_SetLook. Used by EditMode.lua's EditPosition and by
+-- BuffMe_ResetPosition below, so Reset Position in the options panel does the right
+-- thing (reset just the owning layout) if a layout happens to own the button.
+function BuffMe_EditPosition(point, relativePoint, x, y)
+    ApplyPosition(point, relativePoint, x, y)
+    if not (BuffMe_EditMode_Owns and BuffMe_EditMode_Owns()) then
+        BuffMeDB.pos = { point = point, relativePoint = relativePoint, x = x, y = y }
+    end
+end
+
 -- ── Public API ────────────────────────────────────────────────────────────────
 
 function BuffMe_UpdateBadge()
@@ -427,8 +599,8 @@ end
 -- Skips work when nothing has changed (compares against lastLayoutState).
 function BuffMe_UpdateContainerLayout()
     if not BuffMeDB then return end
-    local showT = BuffMeDB.showTargetIcon ~= false
-    local showS = BuffMeDB.showSpellIcon  ~= false
+    local showT = BuffMe_GetLook("showTargetIcon")
+    local showS = BuffMe_GetLook("showSpellIcon")
     local state = (showT and 2 or 0) + (showS and 1 or 0)
     if state == lastLayoutState then return end
     lastLayoutState = state
@@ -468,8 +640,8 @@ function BuffMe_UpdatePreviewIcons()
         return
     end
 
-    local showT = BuffMeDB.showTargetIcon ~= false
-    local showS = BuffMeDB.showSpellIcon  ~= false
+    local showT = BuffMe_GetLook("showTargetIcon")
+    local showS = BuffMe_GetLook("showSpellIcon")
 
     local spellId, unit = BuffMe_GetNextCast()
     pendingSpellId = spellId
@@ -571,8 +743,7 @@ function BuffMe_UpdateLockIcon()
 end
 
 function BuffMe_ResetPosition()
-    container:ClearAllPoints()
-    container:SetPoint("BOTTOM", UIParent, "CENTER", 0, -215)
+    BuffMe_EditPosition(DEFAULT_POINT, DEFAULT_RELPOINT, DEFAULT_X, DEFAULT_Y)
 end
 
 function BuffMe_ApplyScale(scale)
@@ -619,9 +790,11 @@ local hoverButton = CreateFrame("Button", "BuffMeHoverButton", UIParent,
     "SecureActionButtonTemplate")
 hoverButton:SetSize(1, 1)
 hoverButton:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
--- Same ActionButtonUseKeyDown fix as mainButton above.
+-- Same fix as mainButton above -- forced to the UP edge (not CVar-matched) so this is
+-- reliably triggerable by a Clique "macro" binding, which (like any /click or :Click())
+-- can only ever synthesize an up-edge click.
 hoverButton:RegisterForClicks("AnyDown", "AnyUp")
-hoverButton:SetAttribute("useOnKeyDown", GetActionButtonUseKeyDown())
+hoverButton:SetAttribute("useOnKeyDown", false)
 
 -- Same "type" -> "type1" fix as mainButton above -- "AnyUp" registers multiple click
 -- types, which needs the indexed attribute on this client (confirmed via ForeverOneButton).

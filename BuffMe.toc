@@ -8,9 +8,13 @@
 ## SavedVariablesPerCharacter: BuffMeCharDB
 ## Category-enUS: Buffs & Debuffs
 
+Libs\LibStub\LibStub.lua
+Libs\LibLayoutSettings\LibLayoutSettings.lua
+
 SpellDB.lua
 spells.lua
 optimizer.lua
 BuffMe.lua
 ui.lua
 config.lua
+EditMode.lua

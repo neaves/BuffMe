@@ -172,6 +172,24 @@ local function TokensSubsetOf(small, big)
     return true
 end
 
+-- Generic duration/filler words that show up verbatim across dozens of totally
+-- unrelated buffs (any timed effect ends in "# minutes remaining" or similar). A line
+-- made up of nothing else carries zero information about WHICH effect it is.
+local NO_SUBSTANCE_WORDS = {
+    ["minutes"] = true, ["minute"] = true, ["min"] = true,
+    ["seconds"] = true, ["second"] = true, ["sec"] = true,
+    ["hours"] = true, ["hour"] = true, ["remaining"] = true, ["#"] = true,
+}
+
+-- true if this token set has at least one word that actually distinguishes one effect
+-- from another (i.e. isn't just a bare number or a duration word like "minutes").
+local function HasSubstance(counts)
+    for word in pairs(counts) do
+        if not NO_SUBSTANCE_WORDS[word] then return true end
+    end
+    return false
+end
+
 -- Two tooltip lines describe the same effect if they're identical, one is a
 -- contiguous substring of the other, OR every meaningful word of one appears in the
 -- other (order-independent). The token check catches a clause *inserted mid-sentence*
@@ -181,11 +199,22 @@ end
 -- "all attributes by #" sits in the middle of the long line, so it's never a
 -- contiguous substring of the short line (the words right after "armor by #" diverge:
 -- "," vs "and") — only a word-level comparison catches it.
+--
+-- CONFIRMED BUG (2026-12-03, user report: Blessing of Kings/Wisdom silently skipped as
+-- "already covered" on a target with neither): a buff whose only scanned line is a bare
+-- duration string ("# minutes remaining", no stat description at all) matched this
+-- function's very first branch (lineA == lineB) against ANY other buff's duration line
+-- with the same wording -- fully "matching" Well Fed, Well-Rested, Divine Spirit, Elixir
+-- of Intellect, Trueshot Aura, etc. into the "blessings" effect group/typeGroup, because
+-- a content-free line was treated as sufficient proof of shared effect. A line with no
+-- substance (HasSubstance) can never establish a match on its own, regardless of which
+-- branch below would otherwise have accepted it.
 local function LinesShareEffect(lineA, lineB)
-    if lineA == lineB then return true end
-    if lineA:find(lineB, 1, true) or lineB:find(lineA, 1, true) then return true end
     local countsA, nA = LineTokenCounts(lineA)
     local countsB, nB = LineTokenCounts(lineB)
+    if not HasSubstance(countsA) or not HasSubstance(countsB) then return false end
+    if lineA == lineB then return true end
+    if lineA:find(lineB, 1, true) or lineB:find(lineA, 1, true) then return true end
     if nA == 0 or nB == 0 then return false end
     return TokensSubsetOf(countsA, countsB) or TokensSubsetOf(countsB, countsA)
 end
@@ -399,6 +428,53 @@ function BuffMe_LoadOfficialDB()
         end
     end
 
+    -- Name-based backstop (2026-12-05): a live-learned entry can end up registered
+    -- under a DIFFERENT spellId than the official baseline uses for the exact same
+    -- spell -- CONFIRMED real case: this server's Fire Resistance Aura is actually
+    -- learned/cast as spellId 19900, not the official baseline's 19899 (a server-
+    -- specific rank/ID difference). The exact-spellId merge above only ever fills a
+    -- GAP (an id the official DB knows about that the character has never cast) -- it
+    -- can't correct an already-learned entry sitting under a different id for the same
+    -- spell. Behavioral safety flags (selfOnly/partyOnly/ineligible) are properties of
+    -- the SPELL, not the numeric id, so propagate them by exact name too. This is what
+    -- actually caught Fire Resistance Aura being offered as a target-directed buff
+    -- (SelectSpellForGroup's selfOnly skip -- optimizer.lua -- never fired because this
+    -- character's live 19900 entry had no selfOnly flag at all, only the inert,
+    -- never-cast 19899 entry did). Idempotent and runs every login (BuffMe_InitDB calls
+    -- this unconditionally) -- only ever ADDS a missing true flag, never clears one, so
+    -- no separate one-time-repair bookkeeping is needed; it keeps healing this class of
+    -- mismatch for any other spell, not just this one.
+    for _, off in pairs(official.spells or {}) do
+        if off.selfOnly or off.partyOnly or off.ineligible or off.manaOnly or off.rank then
+            for _, entry in pairs(BuffMeCharDB.spells) do
+                if entry.name == off.name then
+                    if off.selfOnly and not entry.selfOnly then
+                        entry.selfOnly = true
+                        BuffMe_Debug("Official DB: applied selfOnly to \"" .. entry.name ..
+                            "\" (spell id " .. tostring(entry.spellId) ..
+                            ") by name match against a differently-id'd official entry")
+                    end
+                    if off.partyOnly and not entry.partyOnly then
+                        entry.partyOnly = true
+                    end
+                    if off.ineligible and not entry.ineligible then
+                        entry.ineligible = true
+                    end
+                    -- manaOnly (does this buff only benefit a Mana-using unit?) and
+                    -- rank (same-typeGroup tie-break order, e.g. Kings > Wisdom >
+                    -- Might) are also spell properties, not id-specific -- same
+                    -- by-name backstop as the three flags above (2026-12-05).
+                    if off.manaOnly and not entry.manaOnly then
+                        entry.manaOnly = true
+                    end
+                    if off.rank and not entry.rank then
+                        entry.rank = off.rank
+                    end
+                end
+            end
+        end
+    end
+
     for normalAura, typeGroup in pairs(official.auraToTypeGroup or {}) do
         if not BuffMeCharDB.auraToTypeGroup[normalAura] then
             BuffMeCharDB.auraToTypeGroup[normalAura] = typeGroup
@@ -439,6 +515,14 @@ function BuffMe_InitDB()
     if BuffMeDB.showTooltip         == nil then BuffMeDB.showTooltip         = true  end
     if BuffMeDB.greyWhenIdle        == nil then BuffMeDB.greyWhenIdle        = false end
     if BuffMeDB.idleOpacity         == nil then BuffMeDB.idleOpacity         = 1.0   end
+    -- Edit Mode integration (EditMode.lua, via InFlight's LibLayoutSettings-1.0):
+    -- the button's own size/font settings, shared across every HUD layout that
+    -- doesn't itself own the button. "pos" mirrors this the same way, but is
+    -- written on drag rather than defaulted here -- see BuffMe_EditPosition (ui.lua).
+    if BuffMeDB.buttonHeight        == nil then BuffMeDB.buttonHeight        = 30   end
+    if BuffMeDB.buttonWidth         == nil then BuffMeDB.buttonWidth         = 90   end
+    if BuffMeDB.fontSize            == nil then BuffMeDB.fontSize            = 14   end
+    BuffMeDB.editModeLayouts = BuffMeDB.editModeLayouts or {}
     -- Learn Mode defaults ON until SpellDB.lua's official baseline is built out enough
     -- that most players never need live discovery at all. See BuffMe_LearnModeEnabled.
     if BuffMeDB.learnMode           == nil then BuffMeDB.learnMode           = true  end
@@ -654,6 +738,191 @@ function BuffMe_InitDB()
             end
         end
         BuffMeCharDB.paladinBlessingSelfOnlyRepairV1 = true
+    end
+
+    -- One-time repair (2026-12-03, user report: Buff Me always suggests Blessing of
+    -- Wisdom and never Kings/Might, and keeps casting it on the player even when a
+    -- party member's blessing slot was the one actually empty). Confirmed via this
+    -- character's own BuffMeCharDB.spells: Kings/Might were AGAIN stuck selfOnly=true
+    -- despite paladinBlessingSelfOnlyRepairV1 having cleared it once already — the
+    -- `#gained == 1` false-positive in BuffMe.lua's self-only-redirect check (now
+    -- tightened) kept re-triggering it every session, which is why a one-time data
+    -- fix alone never stuck. Separately, Wisdom was stuck groupCast=true via a
+    -- different confirmed bug in AccumulateGroupCast (BuffMe.lua): it used to key its
+    -- GUID accumulator by spell name alone across a rolling 3-second window, so two
+    -- ordinary SEPARATE single-target casts of the same spell (e.g. buffing yourself,
+    -- then immediately buffing a party member) looked identical to one real
+    -- multi-target splash cast. Both root causes are fixed now; this just corrects the
+    -- data already poisoned by them.
+    --
+    -- CORRECTED (2026-12-03, same conversation, explicit user correction): NONE of the
+    -- three base blessings are groupCast on this server -- all single-target. The real
+    -- groupCast spells are "Greater Blessing of Kings/Might/Wisdom" (same magnitude,
+    -- separate spells, not yet registered here, party/raid-only per the user) -- see
+    -- SpellDB.lua's updated comment. Only these three known-good Paladin spell IDs are
+    -- touched, and groupCast is force-cleared (not just left alone) so the live
+    -- detector doesn't just immediately re-derive the same wrong state from whatever's
+    -- already in pendingGroupCastGUIDs this session.
+    if not BuffMeCharDB.paladinBlessingFlagsRepairV2 then
+        -- NOTE: deliberately a plain array + a separate lookup, not a single
+        -- { [id] = shouldBeGroupCast } table -- a Lua table constructor silently drops
+        -- any [key] = nil entry entirely (it's never stored), so an "all nil" lookup
+        -- table would have no keys at all to iterate over.
+        local BLESSING_IDS = { 19838, 19854, 20217 } -- Might, Wisdom, Kings
+        local SHOULD_BE_GROUP_CAST = {} -- none of the three base blessings are groupCast
+        for _, spellId in ipairs(BLESSING_IDS) do
+            local entry = BuffMeCharDB.spells[spellId]
+            if entry then
+                if entry.selfOnly then
+                    entry.selfOnly = nil
+                    BuffMe_Debug("Repair: cleared incorrect selfOnly (again) on \"" ..
+                        entry.name .. "\" (spell id " .. spellId .. ")")
+                end
+                local shouldBeGroupCast = SHOULD_BE_GROUP_CAST[spellId]
+                if entry.groupCast ~= shouldBeGroupCast then
+                    entry.groupCast = shouldBeGroupCast
+                    BuffMe_Debug("Repair: corrected groupCast on \"" .. entry.name ..
+                        "\" (spell id " .. spellId .. ") to " .. tostring(shouldBeGroupCast))
+                end
+            end
+        end
+        BuffMeCharDB.paladinBlessingFlagsRepairV2 = true
+    end
+
+    -- One-time repair (2026-12-03, user report: Blessing of Kings/Wisdom never offered
+    -- on a target, debug said "blessings" typeGroup already fully covered when neither
+    -- was present). Root cause: BuffMe_SigsMatch/LinesShareEffect used to treat a bare
+    -- duration line ("# minutes remaining", no stat text) as proof two buffs share an
+    -- effect -- now fixed at the source (see HasSubstance in LinesShareEffect), but this
+    -- character's BuffMeCharDB.typeGroupMembers/effectGroups already have the bad merges
+    -- baked in, and BuffMe_LoadOfficialDB only ever fills gaps, never un-does one. For
+    -- every typeGroup SpellDB.lua curates explicitly (currently blessings/seals/auras/
+    -- righteousfury), evict any member the official baseline doesn't actually list --
+    -- giving it back its own singleton typeGroup, same treatment a freshly-discovered
+    -- aura gets -- rather than deleting it outright.
+    if not BuffMeCharDB.curatedTypeGroupRepairV1 then
+        local official = BuffMe_OfficialDB and BuffMe_OfficialDB[GetRealmName()]
+        if official and official.auraToTypeGroup then
+            local officialMembers = {}
+            for normalAura, tg in pairs(official.auraToTypeGroup) do
+                officialMembers[tg] = officialMembers[tg] or {}
+                officialMembers[tg][normalAura] = true
+            end
+
+            for tg, allowed in pairs(officialMembers) do
+                local members = BuffMeCharDB.typeGroupMembers[tg]
+                if members then
+                    local kept = {}
+                    for _, normalAura in ipairs(members) do
+                        if allowed[normalAura] then
+                            kept[#kept + 1] = normalAura
+                        else
+                            BuffMeCharDB.auraToTypeGroup[normalAura] = normalAura
+                            BuffMeCharDB.typeGroupMembers[normalAura] = { normalAura }
+                            BuffMe_Debug("Repair: evicted \"" .. normalAura ..
+                                "\" from curated typeGroup \"" .. tg ..
+                                "\" (not part of the official set -- stale bad merge)")
+                        end
+                    end
+                    BuffMeCharDB.typeGroupMembers[tg] = kept
+                end
+
+                -- Same corruption, different table: strip cross-contaminated members
+                -- out of any effectGroups entry pointing at this curated typeGroup too,
+                -- and drop the whole sig entry if nothing legitimate is left in it.
+                for sig, egEntry in pairs(BuffMeCharDB.effectGroups) do
+                    if egEntry.typeGroup == tg then
+                        for normalName in pairs(egEntry.members) do
+                            if not allowed[normalName] then
+                                egEntry.members[normalName] = nil
+                            end
+                        end
+                        if not next(egEntry.members) then
+                            BuffMeCharDB.effectGroups[sig] = nil
+                        end
+                    end
+                end
+            end
+        end
+        BuffMeCharDB.curatedTypeGroupRepairV1 = true
+    end
+
+    -- V2 of the repair immediately above (2026-12-05, user report: "Flash of Light"
+    -- -- a single-target heal, not an aura -- got offered as an "auras" typeGroup
+    -- candidate on Handsome Neaves). V1 already ran (and flagged itself done) on every
+    -- existing character BEFORE this contamination happened -- the live
+    -- BuffMe_MergeTypeGroups "Buff swap" heuristic merged Flash of Light into "auras"
+    -- sometime AFTER V1's one-time pass, so V1's own guard means it can never catch
+    -- this on its own. Identical logic, just re-run once more under its own flag --
+    -- same self-healing shape as paladinBlessingFlagsRepairV2 above, which hit the
+    -- exact same "V1 already fired before the bad data showed up" problem.
+    if not BuffMeCharDB.curatedTypeGroupRepairV2 then
+        local official = BuffMe_OfficialDB and BuffMe_OfficialDB[GetRealmName()]
+        if official and official.auraToTypeGroup then
+            local officialMembers = {}
+            for normalAura, tg in pairs(official.auraToTypeGroup) do
+                officialMembers[tg] = officialMembers[tg] or {}
+                officialMembers[tg][normalAura] = true
+            end
+
+            for tg, allowed in pairs(officialMembers) do
+                local members = BuffMeCharDB.typeGroupMembers[tg]
+                if members then
+                    local kept = {}
+                    for _, normalAura in ipairs(members) do
+                        if allowed[normalAura] then
+                            kept[#kept + 1] = normalAura
+                        else
+                            BuffMeCharDB.auraToTypeGroup[normalAura] = normalAura
+                            BuffMeCharDB.typeGroupMembers[normalAura] = { normalAura }
+                            BuffMe_Debug("Repair V2: evicted \"" .. normalAura ..
+                                "\" from curated typeGroup \"" .. tg ..
+                                "\" (not part of the official set -- stale bad merge)")
+                        end
+                    end
+                    BuffMeCharDB.typeGroupMembers[tg] = kept
+                end
+
+                for sig, egEntry in pairs(BuffMeCharDB.effectGroups) do
+                    if egEntry.typeGroup == tg then
+                        for normalName in pairs(egEntry.members) do
+                            if not allowed[normalName] then
+                                egEntry.members[normalName] = nil
+                            end
+                        end
+                        if not next(egEntry.members) then
+                            BuffMeCharDB.effectGroups[sig] = nil
+                        end
+                    end
+                end
+            end
+        end
+        BuffMeCharDB.curatedTypeGroupRepairV2 = true
+    end
+
+    -- One-time repair (2026-12-05, user report: Blessing of Kings/Wisdom still not
+    -- offered even after the "someone else's blessing shouldn't block ours" fix in
+    -- GetNextCast -- debug now said "global-singleton typeGroup already covered
+    -- elsewhere" instead). BuffMe.lua's relocation-learning heuristic had already
+    -- mis-learned "blessings" (and possibly "auras") as a server-wide singleton before
+    -- that heuristic's own guard (see its comment) was added this session -- clear any
+    -- currently-stuck entry whose typeGroup is one of OUR OWN known castable spells,
+    -- since those can never actually be true singletons (see the guard's reasoning).
+    if not BuffMeCharDB.globalTypeGroupsRepairV1 then
+        local ownTypeGroups = {}
+        for _, entry in pairs(BuffMeCharDB.spells) do
+            local normalAura = BuffMe_NormalizeName(entry.auraName)
+            ownTypeGroups[BuffMeCharDB.auraToTypeGroup[normalAura] or normalAura] = true
+        end
+        for tg in pairs(BuffMeCharDB.globalTypeGroups) do
+            if ownTypeGroups[tg] then
+                BuffMeCharDB.globalTypeGroups[tg] = nil
+                BuffMe_Debug("Repair: cleared incorrectly-learned global-singleton typeGroup \"" ..
+                    tg .. "\" (one of our own castable spells belongs to it, so it can never " ..
+                    "actually be a true one-instance-anywhere effect)")
+            end
+        end
+        BuffMeCharDB.globalTypeGroupsRepairV1 = true
     end
 
     BuffMe_LoadOfficialDB()
@@ -931,6 +1200,40 @@ function BuffMe_MergeTypeGroups(auraName1, auraName2)
         end
         BuffMeCharDB.lastCastForGroup[tg2] = nil
     end
+end
+
+-- Manual correction, driven by the "X" button on a Spell Groups panel row (config.lua)
+-- -- gives a mis-grouped aura back its own singleton typeGroup, same treatment
+-- curatedTypeGroupRepairV1 already uses for an auto-detected bad merge. `normalAura` is
+-- the normalized aura name (BuffMe_NormalizeName), not a display name.
+function BuffMe_EvictAuraFromGroup(normalAura)
+    if not BuffMeCharDB or not normalAura then return end
+    local tg = BuffMeCharDB.auraToTypeGroup[normalAura]
+    if not tg or tg == normalAura then return end -- already its own singleton group
+
+    local members = BuffMeCharDB.typeGroupMembers[tg]
+    if members then
+        for i = #members, 1, -1 do
+            if members[i] == normalAura then table.remove(members, i) end
+        end
+    end
+
+    BuffMeCharDB.auraToTypeGroup[normalAura] = normalAura
+    BuffMeCharDB.typeGroupMembers[normalAura] = { normalAura }
+
+    -- Same cross-contamination cleanup curatedTypeGroupRepairV1 does for an
+    -- effectGroups entry still pointing members of the OLD typeGroup at this aura.
+    for sig, egEntry in pairs(BuffMeCharDB.effectGroups) do
+        if egEntry.typeGroup == tg and egEntry.members[normalAura] then
+            egEntry.members[normalAura] = nil
+            if not next(egEntry.members) then
+                BuffMeCharDB.effectGroups[sig] = nil
+            end
+        end
+    end
+
+    BuffMe_Debug("Manually evicted \"" .. normalAura .. "\" from typeGroup \"" .. tg ..
+        "\" (user correction via Spell Groups panel)")
 end
 
 -- Order-independent lookup key for a pair of aura names.

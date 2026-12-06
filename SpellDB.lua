@@ -666,12 +666,35 @@ BuffMe_OfficialDB = {
         -- on the caster -- completely normal for a self-cast -- was misread as a self-only
         -- redirect). That detection bug is fixed now; see spells.lua's
         -- paladinBlessingSelfOnlyRepairV1 for the one-time fix to characters that already
-        -- learned the wrong flag before this correction. Kings is groupCast (confirmed:
-        -- "Group-cast confirmed: Blessing of Kings applied to 2 units from one self-cast"
-        -- this session) -- Might/Wisdom are not.
-        [19838] = { name = "Blessing of Might",  auraName = "Blessing of Might",  priority = 5 },
-        [19854] = { name = "Blessing of Wisdom", auraName = "Blessing of Wisdom", priority = 5 },
-        [20217] = { name = "Blessing of Kings",  auraName = "Blessing of Kings",  priority = 5, groupCast = true },
+        -- learned the wrong flag before this correction.
+        --
+        -- CORRECTED AGAIN (2026-12-03, explicit user correction): none of the three base
+        -- blessings are groupCast on this server -- all single-target. The "Group-cast
+        -- confirmed: Blessing of Kings applied to 2 units from one self-cast" session log
+        -- that justified the earlier groupCast=true here was itself a false positive from
+        -- a separate, now-fixed bug (AccumulateGroupCast in BuffMe.lua used to key its
+        -- GUID accumulator by spell name alone over a rolling window, so two ordinary
+        -- separate single-target Kings casts a few seconds apart looked identical to one
+        -- real multi-target cast). The user confirms the REAL group-cast spells are
+        -- "Greater Blessing of Kings/Might/Wisdom" -- same magnitude as their base
+        -- versions, not yet seen/registered on this character, and (per the user)
+        -- rejected by the server for targets outside the caster's own party/raid. No
+        -- entries are hand-added for those here since their real spell IDs aren't
+        -- confirmed yet -- Learn Mode will register them normally on first real cast, and
+        -- the live BuffMe_MarkPartyOnly detector (fed by the server's own rejection
+        -- error, see BuffMe.lua) will correctly learn the party/raid-only restriction
+        -- from an actual failed cast rather than guessing it here.
+        -- `rank` (2026-12-05, user request) breaks ties WITHIN the "blessings"
+        -- typeGroup only -- `priority` stays a flat 5 for all three (unchanged cross-
+        -- typeGroup urgency) -- so when nothing else decides it (no per-target
+        -- preference recorded yet), the default pick order is Kings, then Wisdom, then
+        -- Might. See SelectSpellForGroup's rank tie-break in optimizer.lua.
+        [19838] = { name = "Blessing of Might",  auraName = "Blessing of Might",  priority = 5, rank = 1 },
+        -- `manaOnly` (2026-12-05, user request): grants mana regen, so never worth
+        -- offering to a unit whose power type isn't Mana (a Rogue/Warrior/feral Druid/
+        -- etc gets nothing from it). See SelectSpellForGroup's manaOnly check.
+        [19854] = { name = "Blessing of Wisdom", auraName = "Blessing of Wisdom", priority = 5, rank = 2, manaOnly = true },
+        [20217] = { name = "Blessing of Kings",  auraName = "Blessing of Kings",  priority = 5, rank = 3 },
 
         -- Seals: confirmed ineligible (short-duration self-procs, not worth auto-suggesting
         -- like a long buff) and confirmed selfOnly in practice this session. Seal of
@@ -721,7 +744,9 @@ BuffMe_OfficialDB = {
         -- Priest
         [1243]  = { name = "Power Word: Fortitude", auraName = "Power Word: Fortitude", priority = 5 },
         [21562] = { name = "Prayer of Fortitude",    auraName = "Prayer of Fortitude",    priority = 5, groupCast = true },
-        [14752] = { name = "Divine Spirit",          auraName = "Divine Spirit",          priority = 5 },
+        -- `manaOnly` (2026-12-05, user request) -- see Blessing of Wisdom's comment
+        -- above for the full reasoning; same mana-regen rationale applies here.
+        [14752] = { name = "Divine Spirit",          auraName = "Divine Spirit",          priority = 5, manaOnly = true },
         [27681] = { name = "Prayer of Spirit",       auraName = "Prayer of Spirit",       priority = 5, groupCast = true },
         -- Inner Fire has always been self-only in every era of WoW -- the one flag here
         -- confident enough to set without a live confirmation.

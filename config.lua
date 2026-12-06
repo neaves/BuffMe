@@ -136,36 +136,66 @@ resetBtn:SetScript("OnClick", function()
 end)
 ButtonTip(resetBtn, "Return the button to its default position on screen.")
 
--- Create Macro
+-- FIXED 2026-12-05 (two iterations): an earlier attempt tried to make the macro match
+-- the button's "useOnKeyDown" edge, even passing an explicit "down" word to /click --
+-- that didn't work either, because /click (and the underlying :Click() method) can
+-- ONLY ever synthesize an UP-edge click, confirmed via BuffMeCharDB.castButtonDiagnostics
+-- (down=false logged no matter what argument was passed). The real fix was in ui.lua:
+-- the button's protected dispatch is now permanently forced to the UP edge
+-- ("useOnKeyDown" = false, not CVar-matched), which both a real click (every click
+-- releases too) and a plain "/click" can reliably trigger. No edge-matching needed here
+-- anymore -- kept as a named function only because two call sites below share it.
+local function BuildClickMacro(buttonName)
+    return "/click " .. buttonName .. " LeftButton"
+end
+
+local function CreateOrUpdateMacro(macroName, isCharacterSpecific, macroBody, numSlotsGetter, slotLabel)
+    local MACRO_ICON = 1  -- numeric icon index required by this client build
+    local idx = GetMacroIndexByName(macroName)
+    if idx and idx > 0 then
+        EditMacro(idx, macroName, MACRO_ICON, macroBody, nil)
+        DEFAULT_CHAT_FRAME:AddMessage("|cff00ccff[Buff Me]|r Macro updated.")
+    else
+        local numExisting = numSlotsGetter()
+        if numExisting >= 18 then
+            DEFAULT_CHAT_FRAME:AddMessage(
+                "|cffff4444[Buff Me]|r Cannot create macro: " .. slotLabel .. " macro slots are full (18/18).")
+            return
+        end
+        CreateMacro(macroName, MACRO_ICON, macroBody, isCharacterSpecific)
+        DEFAULT_CHAT_FRAME:AddMessage(
+            "|cff00ccff[Buff Me]|r Macro created! Open your macro book (Shift-click a bag slot or type /macro) " ..
+            "and drag \"" .. macroName .. "\" to your action bar.")
+    end
+end
+
 local createMacroBtn = CreateFrame("Button", "BuffMeCreateMacroButton", optContent, "UIPanelButtonTemplate")
 createMacroBtn:SetSize(140, 24)
 createMacroBtn:SetPoint("TOPLEFT", anchorBtn, "BOTTOMLEFT", 0, -8)
-createMacroBtn:SetText("Create Macro")
+createMacroBtn:SetText("Create General Macro")
 ButtonTip(createMacroBtn,
-    "Create a general macro called \"Buff Me\" in your macro book.\n" ..
+    "Create a general (account-wide) macro called \"Buff Me\" in your macro book.\n" ..
     "Drag it to your action bar to cast buffs from there.\n" ..
     "Clicking it is identical to clicking the Buff Me! button.")
 createMacroBtn:SetScript("OnClick", function()
-    local MACRO_NAME = "Buff Me"
-    local MACRO_ICON = 1  -- numeric icon index required by this client build
-    local MACRO_BODY = "/click BuffMeButton"
+    CreateOrUpdateMacro("Buff Me", nil, BuildClickMacro("BuffMeButton"),
+        function() return (GetNumMacros()) end, "general")
+end)
 
-    local idx = GetMacroIndexByName(MACRO_NAME)
-    if idx and idx > 0 then
-        EditMacro(idx, MACRO_NAME, MACRO_ICON, MACRO_BODY, nil)
-        DEFAULT_CHAT_FRAME:AddMessage("|cff00ccff[Buff Me]|r Macro updated.")
-    else
-        local numGeneral = GetNumMacros()
-        if numGeneral >= 18 then
-            DEFAULT_CHAT_FRAME:AddMessage(
-                "|cffff4444[Buff Me]|r Cannot create macro: general macro slots are full (18/18).")
-            return
-        end
-        CreateMacro(MACRO_NAME, MACRO_ICON, MACRO_BODY, nil)
-        DEFAULT_CHAT_FRAME:AddMessage(
-            "|cff00ccff[Buff Me]|r Macro created! Open your macro book (Shift-click a bag slot or type /macro) " ..
-            "and drag \"Buff Me\" to your action bar.")
-    end
+-- Create Macro (character-specific -- a separate macro-book tab/namespace from the general
+-- one above, so it needs its own name ("Buff Me (Char)") to avoid GetMacroIndexByName
+-- matching the general macro instead of creating/editing a distinct character one.
+local createCharMacroBtn = CreateFrame("Button", "BuffMeCreateCharMacroButton", optContent, "UIPanelButtonTemplate")
+createCharMacroBtn:SetSize(140, 24)
+createCharMacroBtn:SetPoint("TOPLEFT", createMacroBtn, "BOTTOMLEFT", 0, -8)
+createCharMacroBtn:SetText("Create Character Macro")
+ButtonTip(createCharMacroBtn,
+    "Create a character-specific macro called \"Buff Me (Char)\" in your macro book.\n" ..
+    "Only this character can see/use it -- handy if different characters\n" ..
+    "want different action bar layouts for the same Buff Me button.")
+createCharMacroBtn:SetScript("OnClick", function()
+    CreateOrUpdateMacro("Buff Me (Char)", 1, BuildClickMacro("BuffMeButton"),
+        function() return (select(2, GetNumMacros())) end, "character")
 end)
 
 -- Register with Clique (side-by-side with Create Macro)
@@ -199,7 +229,11 @@ cliqueBtn:SetScript("OnClick", function()
     local ok = Clique:AddBinding({
         key       = "ALT-BUTTON1",
         type      = "macro",
-        macrotext = "/click BuffMeHoverButton",
+        -- Same click-edge fix as BuildClickMacro above -- BuffMeHoverButton is wired
+        -- the exact same way (ui.lua, RegisterForClicks("AnyDown", "AnyUp") +
+        -- useOnKeyDown), so a plain "/click BuffMeHoverButton" (default edge: up) would
+        -- have the same silent-no-op risk whenever ActionButtonUseKeyDown is enabled.
+        macrotext = BuildClickMacro("BuffMeHoverButton"),
         sets      = { default = true },
     })
     if ok then
@@ -216,7 +250,7 @@ end)
 
 -- Scale
 local scaleLabel = optContent:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-scaleLabel:SetPoint("TOPLEFT", createMacroBtn, "BOTTOMLEFT", 0, -14)
+scaleLabel:SetPoint("TOPLEFT", createCharMacroBtn, "BOTTOMLEFT", 0, -14)
 scaleLabel:SetText("Button Scale")
 
 local scaleSlider = CreateFrame("Slider", "BuffMeScaleSlider", optContent, "OptionsSliderTemplate")
@@ -298,26 +332,42 @@ local function RefreshAnchorButton()
 end
 
 local function RefreshCheckboxes()
-    showTargetCB:SetChecked(not BuffMeDB or BuffMeDB.showTargetIcon ~= false)
-    showSpellCB:SetChecked( not BuffMeDB or BuffMeDB.showSpellIcon  ~= false)
+    -- Via BuffMe_GetLook (ui.lua) rather than BuffMeDB directly, so this reflects
+    -- whichever HUD Edit Mode layout's override (see EditMode.lua) is actually in
+    -- effect right now, not just the user's own saved setting underneath it.
+    local getLook = BuffMe_GetLook
+    showTargetCB:SetChecked(getLook and getLook("showTargetIcon") or (not BuffMeDB or BuffMeDB.showTargetIcon ~= false))
+    showSpellCB:SetChecked( getLook and getLook("showSpellIcon")  or (not BuffMeDB or BuffMeDB.showSpellIcon  ~= false))
     showTooltipCB:SetChecked(not BuffMeDB or BuffMeDB.showTooltip ~= false)
     greyWhenIdleCB:SetChecked(BuffMeDB and BuffMeDB.greyWhenIdle or false)
 end
 
 -- ── Checkbox click handlers ───────────────────────────────────────────────────
 
+-- Routed through BuffMe_SetLook (ui.lua), not a direct BuffMeDB write, so this
+-- checkbox and EditMode.lua's matching "Target Icon"/"Spell Icon" rows can never
+-- fight each other: BuffMe_SetLook itself decides whether the change lands in
+-- BuffMeDB or becomes the owning HUD layout's own override.
 showTargetCB:SetScript("OnClick", function(self)
     if not BuffMeDB then return end
-    BuffMeDB.showTargetIcon = self:GetChecked() and true or false
-    if BuffMe_UpdateContainerLayout then BuffMe_UpdateContainerLayout() end
-    if BuffMe_UpdatePreviewIcons    then BuffMe_UpdatePreviewIcons()    end
+    if BuffMe_SetLook then
+        BuffMe_SetLook("showTargetIcon", self:GetChecked() and true or false)
+    else
+        BuffMeDB.showTargetIcon = self:GetChecked() and true or false
+        if BuffMe_UpdateContainerLayout then BuffMe_UpdateContainerLayout() end
+        if BuffMe_UpdatePreviewIcons    then BuffMe_UpdatePreviewIcons()    end
+    end
 end)
 
 showSpellCB:SetScript("OnClick", function(self)
     if not BuffMeDB then return end
-    BuffMeDB.showSpellIcon = self:GetChecked() and true or false
-    if BuffMe_UpdateContainerLayout then BuffMe_UpdateContainerLayout() end
-    if BuffMe_UpdatePreviewIcons    then BuffMe_UpdatePreviewIcons()    end
+    if BuffMe_SetLook then
+        BuffMe_SetLook("showSpellIcon", self:GetChecked() and true or false)
+    else
+        BuffMeDB.showSpellIcon = self:GetChecked() and true or false
+        if BuffMe_UpdateContainerLayout then BuffMe_UpdateContainerLayout() end
+        if BuffMe_UpdatePreviewIcons    then BuffMe_UpdatePreviewIcons()    end
+    end
 end)
 
 -- ── Anchor button ─────────────────────────────────────────────────────────────
@@ -523,6 +573,14 @@ local function RefreshGroupsPanel()
 
         local displayName = BuffMe_GetGroupDisplayName(grp.tg)
         hrow.edit:SetText(displayName)
+        -- FIXED 2026-12-05 (user report: labels not rendering on load, tooltip showed
+        -- the right name but the edit box itself looked empty): a freshly-created or
+        -- freshly-reused InputBoxTemplate EditBox's text doesn't reliably redraw on the
+        -- very first SetText -- a well-known Blizzard EditBox quirk, not a timing/data
+        -- problem (displayName here is the exact same value the tooltip below uses, so
+        -- the data was always correct). SetCursorPosition after SetText forces the
+        -- scroll/cursor state to recompute, which makes the text actually paint.
+        hrow.edit:SetCursorPosition(0)
         if not hrow.countText then
             hrow.countText = hrow:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
             hrow.countText:SetPoint("LEFT", hrow.okBtn, "RIGHT", 8, 0)
@@ -567,6 +625,7 @@ local function RefreshGroupsPanel()
             if sp.selfOnly   then table.insert(flags, "self-only")  end
             if sp.isTracking then table.insert(flags, "tracking")   end
             if sp.ineligible then table.insert(flags, "ignored")    end
+            if sp.manaOnly   then table.insert(flags, "mana-only")  end
             local suffix = #flags > 0 and ("  [" .. table.concat(flags, ", ") .. "]") or ""
 
             local displayName = rankStr and (sp.name .. "  (" .. rankStr .. ")") or sp.name
@@ -577,6 +636,44 @@ local function RefreshGroupsPanel()
             row:SetPoint("TOPLEFT", 16, -y)
             row:SetWidth(374)
             row:Show()
+
+            -- "X" button: lets the user manually evict a mis-grouped spell (e.g. "Flash
+            -- of Light" ending up in the aura group) back into its own singleton
+            -- typeGroup -- see BuffMe_EvictAuraFromGroup (spells.lua). Created lazily on
+            -- the pooled row frame itself, not in the shared MakeRowPool factory, since
+            -- the Effect Groups panel (egContent) reuses that same factory and doesn't
+            -- want a delete button. row.text's own RIGHT anchor (set once in
+            -- MakeRowPool) is nudged left every refresh to leave room for it -- cheap
+            -- and idempotent, safe to call on every RefreshGroupsPanel pass.
+            if not row.deleteBtn then
+                local delBtn = CreateFrame("Button", nil, row)
+                delBtn:SetSize(14, 14)
+                local delText = delBtn:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+                delText:SetPoint("CENTER")
+                delText:SetText("x")
+                delText:SetTextColor(1, 0.35, 0.35)
+                delBtn.text = delText
+                delBtn:SetScript("OnEnter", function(self)
+                    self.text:SetTextColor(1, 0.65, 0.65)
+                    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+                    GameTooltip:SetText("Remove from this group", 1, 0.82, 0)
+                    GameTooltip:AddLine("Gives this spell back its own group, separate from the others.", 1, 1, 1, true)
+                    GameTooltip:Show()
+                end)
+                delBtn:SetScript("OnLeave", function(self)
+                    self.text:SetTextColor(1, 0.35, 0.35)
+                    GameTooltip:Hide()
+                end)
+                row.deleteBtn = delBtn
+            end
+            row.deleteBtn:ClearAllPoints()
+            row.deleteBtn:SetPoint("RIGHT", row, "RIGHT", 0, 0)
+            row.deleteBtn:Show()
+            row.deleteBtn:SetScript("OnClick", function()
+                BuffMe_EvictAuraFromGroup(BuffMe_NormalizeName(sp.auraName))
+                RefreshGroupsPanel()
+            end)
+            row.text:SetPoint("RIGHT", row, "RIGHT", -18, 0)
             row.text:SetText(displayName .. suffix)
             if sp.ineligible then
                 row.text:SetTextColor(0.45, 0.45, 0.45)
@@ -606,6 +703,8 @@ local function RefreshGroupsPanel()
         row:SetPoint("TOPLEFT", 0, -y)
         row:SetWidth(390)
         row:Show()
+        if row.deleteBtn then row.deleteBtn:Hide() end
+        row.text:SetPoint("RIGHT", row, "RIGHT", 0, 0)
         row.text:SetText(skipped .. " group" .. (skipped ~= 1 and "s" or "") .. " hidden")
         row.text:SetTextColor(0.5, 0.5, 0.5)
         y = y + 14

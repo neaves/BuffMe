@@ -328,7 +328,21 @@ end
 -- sibling once per person — even over a recorded per-target last-cast preference, which
 -- could otherwise pin the optimizer onto the single-target version indefinitely.
 -- Otherwise falls back to the highest-priority castable spell whose effect isn't covered.
-local function SelectSpellForGroup(typeGroup, unit, knownSpells, coveredSigs)
+-- unitAuras (2026-12-07, user report: Cupa already had Blessing of Wisdom AND Blessing
+-- of Kings from other casters, but BuffMe still suggested re-casting Kings instead of
+-- Might, the one actually-missing blessing effect): optional map of this unit's CURRENT
+-- auras (any caster, normalName -> auraData, same shape ScanPartyAuras/auraMap produces).
+-- "blessings" is one typeGroup covering three independent, co-stackable effects (one per
+-- caster, see the 2026-12-05 coveredTG comment in BuffMe_GetNextCast) -- the static
+-- `rank` tie-break below only ever matters when nothing else distinguishes candidates,
+-- and blindly always picks the same "preferred" blessing even when it's already present
+-- on the target from someone else, while a sibling that's genuinely absent sits unpicked.
+-- When unitAuras is supplied, a candidate whose own auraName is NOT already present on
+-- this unit (from anyone) is preferred over one that IS present, before the rank
+-- tie-break ever runs -- so the optimizer fills the actually-missing effect instead of
+-- redundantly re-offering one the target already has. Passing nil preserves the old
+-- rank-only behavior for any caller that hasn't been updated to supply it.
+local function SelectSpellForGroup(typeGroup, unit, knownSpells, coveredSigs, unitAuras)
     local targetName   = UnitName(unit)
     local preferredKey = BuffMe_GetPreferredSpellKey(typeGroup, targetName)
 
@@ -423,10 +437,23 @@ local function SelectSpellForGroup(typeGroup, unit, knownSpells, coveredSigs)
                         preferred = entry
                     end
                     local p = entry.priority or 5
+                    -- Already-present check (see unitAuras comment above the function):
+                    -- a sibling whose own effect is already on this unit (any caster) is
+                    -- a worse pick than one that's genuinely missing, independent of the
+                    -- static rank tie-break below.
+                    local entryPresent = unitAuras and unitAuras[normalAura] ~= nil or false
+                    local fallbackPresent = fallback and unitAuras
+                        and unitAuras[BuffMe_NormalizeName(fallback.auraName)] ~= nil or false
                     if p > fallbackPriority then
                         fallbackPriority = p
                         fallback         = entry
                     elseif p == fallbackPriority and fallback then
+                        if entryPresent ~= fallbackPresent then
+                            -- One is already on the unit, the other isn't -- prefer the
+                            -- absent one regardless of rank.
+                            if not entryPresent then
+                                fallback = entry
+                            end
                         -- Tie-break WITHIN a typeGroup only -- `rank` never affects
                         -- `priority` itself (still a flat 5 for every spell in this
                         -- addon, so cross-typeGroup urgency is untouched), it only
@@ -435,7 +462,7 @@ local function SelectSpellForGroup(typeGroup, unit, knownSpells, coveredSigs)
                         -- should default to Kings > Wisdom > Might when no per-target
                         -- preference (BuffMe_GetPreferredSpellKey) is recorded yet --
                         -- see SpellDB.lua's `rank` field on those three.
-                        if (entry.rank or 0) > (fallback.rank or 0) then
+                        elseif (entry.rank or 0) > (fallback.rank or 0) then
                             fallback = entry
                         end
                     end
@@ -603,7 +630,7 @@ function BuffMe_GetNextCast()
                 -- excluding spells whose specific effect sig is already externally covered.
                 local selectedEntry = nil
                 if not shouldSkip then
-                    selectedEntry = SelectSpellForGroup(typeGroup, unit, knownSpells, coveredSigs)
+                    selectedEntry = SelectSpellForGroup(typeGroup, unit, knownSpells, coveredSigs, unitAuras)
                     if not selectedEntry then
                         shouldSkip = true
                         skipReason = "no usable spell for this typeGroup (none known, wrong spec/cd, " ..
@@ -719,6 +746,11 @@ function BuffMe_GetBestCastForUnit(unit)
     local coveredTG       = {}
     local coveredSigs     = {}
     local unitPlayerAuras = {}   -- normalName set for player-cast buffs (targetGroup check)
+    local unitAuras       = {}   -- normalName set for ANY caster's buffs -- see
+                                  -- SelectSpellForGroup's unitAuras param comment
+                                  -- (2026-12-07): lets it prefer a same-typeGroup
+                                  -- sibling that's genuinely absent on this unit over
+                                  -- the static rank-order default.
     local i = 1
     while true do
         local buffName, _, _, _, _, _, _, casterUnit = BuffMe_UnitBuffCompat(unit, i)
@@ -731,6 +763,7 @@ function BuffMe_GetBestCastForUnit(unit)
         elseif casterUnit == "player" then
             coveredTG[typeGroup] = true
         end
+        unitAuras[normalName] = true
         -- A known spell of ours cast by someone ELSE (e.g. another paladin's Blessing
         -- of Might) does NOT fully cover its typeGroup here either -- same fix as
         -- BuffMe_GetNextCast's identical bug (see its own comment, 2026-12-05). Simply
@@ -758,7 +791,7 @@ function BuffMe_GetBestCastForUnit(unit)
 
     for typeGroup in pairs(providers) do
         if not coveredTG[typeGroup] then
-            local selectedEntry = SelectSpellForGroup(typeGroup, unit, knownSpells, coveredSigs)
+            local selectedEntry = SelectSpellForGroup(typeGroup, unit, knownSpells, coveredSigs, unitAuras)
             if selectedEntry then
                 local pg = BuffMeCharDB.spellToPlayerGroup[selectedEntry.spellId]
                 if not (pg and activePlayerGroups[pg]) then
@@ -827,7 +860,7 @@ function BuffMe_CountMissingBuffs()
                 if not coveredTG[typeGroup] and not globallyCoveredTG[typeGroup] then
                     -- typeGroup not fully covered; count as missing only if at least
                     -- one spell in it has an uncovered (or unknown) effect sig.
-                    local hasCastable = SelectSpellForGroup(typeGroup, unit, knownSpells, coveredSigs)
+                    local hasCastable = SelectSpellForGroup(typeGroup, unit, knownSpells, coveredSigs, unitAuras)
                     if hasCastable then
                         count = count + 1
                     end

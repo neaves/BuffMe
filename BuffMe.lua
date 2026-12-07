@@ -776,6 +776,16 @@ frame:SetScript("OnEvent", function(self, event, ...)
         local unit = ...
         if unit == "target" then
             ResolveTargetPendingCast()
+            -- CONFIRMED BUG (2026-12-06, user repro: Ester's Blessing of Wisdom was
+            -- removed while targeted; no recast was ever suggested). ResolveTargetPendingCast
+            -- only acts when a pendingCast is actively awaiting confirmation on this exact
+            -- unit -- any OTHER change to the target's own auras (an external buff fading,
+            -- a manual removal, anything not caused by our own just-sent cast) fell on the
+            -- floor here with no rescan ever scheduled. The suggestion button could stay
+            -- stale on the current target indefinitely. ScheduleRescan() is cheap (just
+            -- sets a flag the throttled OnUpdate already drains every 2s) -- always call
+            -- it so a real coverage change on the target is picked up regardless of cause.
+            ScheduleRescan()
             return
         end
         -- UNIT_AURA is registered without RegisterUnitEvent (which only accepts up to two

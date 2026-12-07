@@ -1,9 +1,5 @@
 ﻿local PARTY_UNITS = { "player", "party1", "party2", "party3", "party4" }
 
--- UnitInRange was designed for party/raid frames; on Ascension's build it returns nil
--- (not false) for non-party unit tokens like "target". Treat nil as "unknown / in range"
--- for "target" — the player deliberately selected this unit, and a genuine out-of-range
--- cast will fail with a clear error. Only a hard false from UnitInRange should exclude it.
 -- true if `unit` is the player or a party-member token — used to gate partyOnly spells,
 -- which can be targeted via any non-party unit token (the BuffMe button's "target",
 -- Clique's "mouseover", etc.), not just "target".
@@ -16,31 +12,62 @@ end
 
 -- CONFIRMED (2026-11-28, in-game error, NOT during combat -- a separate restriction
 -- from the combat-only aura-read wall elsewhere in this addon): UnitExists/
--- UnitIsDeadOrGhost/UnitInRange can return a Secret Value boolean for a non-party unit
+-- UnitIsDeadOrGhost can return a Secret Value boolean for a non-party unit
 -- token like "target", even one GetCandidateUnits() already validated as a friendly
 -- player -- "attempt to perform boolean test on a secret boolean value" when used
 -- directly in an `and`/`if` chain, or even compared with `==`. Every raw call below is
 -- routed through BuffMe_SafeBool (defined in BuffMe.lua, used globally the same way
 -- BuffMe_UnitBuffCompat is) first, which converts an unreadable secret result to nil
 -- before it's ever tested, rather than guarding only the final `if`.
-local function IsUnitInRange(unit)
-    if unit == "player" then return true end
-    local inRange = BuffMe_SafeBool(UnitInRange(unit))
-    if inRange == nil and unit == "target" then return true end
-    return inRange
+--
+-- RANGE IS DELIBERATELY NOT CHECKED HERE ANYMORE (2026-12-07, user report: BuffMe got
+-- permanently stuck suggesting Blessing of Might for an out-of-range party member,
+-- "Out of range" erroring on every click, and never falling through to a reachable
+-- party member instead). History: UnitInRange was designed for party/raid frames and
+-- reliably returned a real true/false for a partyN token on Ascension, with nil
+-- reserved for non-party tokens like "target" -- but on THIS client UnitInRange(partyN)
+-- returns nil even for a party member standing right next to the player (confirmed
+-- in-game), so there is no reliable signal left in UnitInRange to gate candidacy on at
+-- all. Worse, gating candidacy itself (excluding the whole unit before any typeGroup is
+-- even considered) is the wrong altitude anyway: range is a property of the SPELL being
+-- cast, not the unit, and rejecting the unit outright meant one out-of-range buff
+-- permanently blocked every OTHER typeGroup/unit from ever being reached, since
+-- GetNextCast's priority search just kept re-selecting the same (unreachable) best
+-- candidate every tick. See CanCastSpellOnUnit below (modeled on TellMeWhen's bundled
+-- LibSpellRange-1.0 / C_Spell.IsSpellInRange) for the real, per-spell replacement,
+-- applied at the point a specific spell+unit pairing is chosen in BuffMe_GetNextCast --
+-- not here.
+local function IsUsableCandidate(unit)
+    local label = unit .. " (" .. (UnitName(unit) or "?") .. ")"
+    local exists = BuffMe_SafeBool(UnitExists(unit))
+    if not exists then
+        BuffMe_Debug("IsUsableCandidate: " .. label .. " excluded -- UnitExists false/secret")
+        return false
+    end
+    local dead = BuffMe_SafeBool(UnitIsDeadOrGhost(unit))
+    if dead == nil or dead then
+        BuffMe_Debug("IsUsableCandidate: " .. label .. " excluded -- dead=" .. tostring(dead))
+        return false
+    end
+    return true
 end
 
--- Treats an unresolvable secret result as "exclude this candidate" (conservative --
--- better to silently skip a buffable target than guess at state we can't actually
--- read). "player"/partyN tokens are not expected to ever hit this, but guarded anyway
--- since it's free insurance.
-local function IsUsableCandidate(unit)
-    local exists = BuffMe_SafeBool(UnitExists(unit))
-    if not exists then return false end
-    local dead = BuffMe_SafeBool(UnitIsDeadOrGhost(unit))
-    if dead == nil or dead then return false end
-    local inRange = BuffMe_SafeBool(IsUnitInRange(unit))
-    return inRange == true
+-- Per-spell range check, replacing the unreliable generic UnitInRange gate above.
+-- C_Spell.IsSpellInRange (confirmed available on this client -- TellMeWhen bundles
+-- LibSpellRange-1.0, which prefers this exact API and is confirmed working here per
+-- wow-forever-addon-dev's ground-truth list) checks range for the ACTUAL spell about to
+-- be cast against the ACTUAL target unit, which is the precise question GetNextCast
+-- needs answered -- unlike UnitInRange, which only ever answered "is this unit within
+-- some generic interact/party-frame range," not "can this specific buff reach them."
+-- Returns true unless the spell+unit pairing is CONFIRMED out of range; an unreadable
+-- secret value, a missing API, or "this spell has no range restriction" (e.g. nil from
+-- IsSpellInRange) all fall back to "allow it" -- a genuine out-of-range cast still fails
+-- with a clear, harmless server error, same reasoning the old UnitInRange comment used.
+local function CanCastSpellOnUnit(spellId, unit)
+    if unit == "player" or not spellId then return true end
+    if not (C_Spell and C_Spell.IsSpellInRange) then return true end
+    local inRange = BuffMe_SafeBool(C_Spell.IsSpellInRange(spellId, unit))
+    return inRange ~= false
 end
 
 -- Build the live candidate unit list: party members + current friendly non-party target.
@@ -52,7 +79,14 @@ end
 local function GetCandidateUnits()
     local units = {}
     for _, u in ipairs(PARTY_UNITS) do
-        if not (UnitExists(u) and BuffMe_IsTrivialTarget(u)) then
+        if UnitExists(u) and BuffMe_IsTrivialTarget(u) then
+            -- DIAGNOSTIC (2026-12-07): trivialTargets is session-only and keyed by GUID
+            -- (BuffMe.lua) -- if a unit got flagged here by an earlier misfire this
+            -- session, they're silently excluded from candidacy for every remaining
+            -- GetNextCast call with no trace anywhere else.
+            BuffMe_Debug("GetCandidateUnits: \"" .. u .. "\" (" .. (UnitName(u) or "?") ..
+                ") excluded -- flagged trivial this session")
+        else
             units[#units + 1] = u
         end
     end
@@ -81,6 +115,18 @@ local function GetCandidateUnits()
         if not alreadyIn then
             units[#units + 1] = "target"
         end
+    elseif targetExists then
+        -- DIAGNOSTIC (2026-12-07, user report: BuffMe never suggested anything for
+        -- Ester Cabaret -- GetNextCast's own trace is silent about "target" whenever
+        -- IsUsableCandidate/GetCandidateUnits excludes it, with no reason ever logged).
+        -- This exists to catch the Secret-Value failure mode documented above: if
+        -- UnitIsPlayer/UnitIsFriend/UnitCanAttack return an unreadable secret for this
+        -- target, SafeBool turns it into nil and the whole inclusion chain silently
+        -- fails even for a perfectly normal friendly player.
+        BuffMe_Debug("GetCandidateUnits: \"target\" excluded -- inCombat=" ..
+            tostring(InCombatLockdown()) .. " isPlayer=" .. tostring(targetIsPlayer) ..
+            " isFriend=" .. tostring(targetIsFriend) .. " canAttack=" .. tostring(targetCanAttack) ..
+            " trivial=" .. tostring(BuffMe_IsTrivialTarget("target")))
     end
     return units
 end
@@ -520,14 +566,24 @@ function BuffMe_GetNextCast()
                 local tgList = {}
                 for tg in pairs(coveredTG) do tgList[#tgList + 1] = tg end
                 BuffMe_Debug("GetNextCast: player coveredTG = { " .. table.concat(tgList, ", ") .. " }")
+            elseif unit:match("^party%d$") then
+                -- DIAGNOSTIC (2026-12-07, user report: no suggestion ever appeared for
+                -- Ester, a party member -- party1-4 never got this trace at all, by
+                -- design, which is exactly why nothing could be confirmed about her
+                -- from the log alone). Temporary widening, same reasoning as the
+                -- player-only version above: diagnosticMode is opt-in, so this is free
+                -- once enabled.
+                local tgList = {}
+                for tg in pairs(coveredTG) do tgList[#tgList + 1] = tg end
+                BuffMe_Debug("GetNextCast: " .. unit .. " (" .. (UnitName(unit) or "?") ..
+                    ") coveredTG = { " .. table.concat(tgList, ", ") .. " }")
             end
 
-            -- Only "player" and "target" get a per-typeGroup trace below -- party1-4
-            -- would make this too noisy to read (this runs on every GetNextCast tick,
-            -- not just on retarget) without adding diagnostic value the player/target
-            -- traces don't already cover for the two units a player is actually
-            -- watching when something seems to go wrong.
-            local traceThisUnit = (unit == "player" or unit == "target")
+            -- TEMPORARILY widened to every unit (2026-12-07 debugging session, see
+            -- comment above) -- was previously "player"/"target" only, with party1-4
+            -- silenced as "too noisy." diagnosticMode is opt-in, so the extra volume
+            -- only ever appears when the user has deliberately turned logging on.
+            local traceThisUnit = true
 
             for typeGroup in pairs(providers) do
                 local shouldSkip = false
@@ -553,6 +609,18 @@ function BuffMe_GetNextCast()
                         skipReason = "no usable spell for this typeGroup (none known, wrong spec/cd, " ..
                             "or every candidate's effect sig already externally covered)"
                     end
+                end
+
+                -- Skip (this pairing only, not the whole unit) if the selected spell is
+                -- confirmed out of range for this unit -- see CanCastSpellOnUnit above.
+                -- Deliberately scoped here rather than in IsUsableCandidate: rejecting
+                -- just this one typeGroup/unit pairing lets the loop keep looking --
+                -- a different, in-range unit's own missing buff can still win the slot
+                -- this same tick, instead of GetNextCast getting permanently stuck
+                -- re-offering the same unreachable unit's buff every call.
+                if not shouldSkip and not CanCastSpellOnUnit(selectedEntry.spellId, unit) then
+                    shouldSkip = true
+                    skipReason = "out of range for \"" .. selectedEntry.name .. "\""
                 end
 
                 -- Skip if our playerGroup for this spell is already active

@@ -9,13 +9,27 @@
 -- numeric spellId, and `sourceUnit` (the user's hunch is it's cast by the totem
 -- minion, not the shaman player unit directly, which would need its own handling
 -- distinct from every other buff in this addon). Logs the FIRST time any new
--- totem-named aura is seen this session (gated behind diagnosticMode, same as every
+-- totem-related aura is seen this session (gated behind diagnosticMode, same as every
 -- other BuffMe_Debug call, so it's free when off) -- read BuffMeCharDB.diagnosticLog
 -- after a shaman party member drops totems nearby. Remove once totems are curated.
+--
+-- CORRECTED (2026-12-08, real in-game data): "Stoneskin Totem" (spellId 8071) grants
+-- an aura named just "Stoneskin" -- the applied aura drops the "Totem" suffix the
+-- summon SPELL has, so matching on the AURA name alone (the original version of this
+-- check) misses almost every totem. Broadened to ALSO fire whenever an aura's
+-- sourceUnit isn't one of the handful of tokens every other buff in this addon is
+-- ever cast from ("player"/partyN) -- a totem minion's sourceUnit (if the real API
+-- even exposes one for it) should show up as exactly this kind of unusual value.
+local STANDARD_CASTERS = {
+    player = true, party1 = true, party2 = true, party3 = true, party4 = true, target = true,
+}
 local seenTotemAuras = {}
 local function HarvestTotemAura(unit, buffName, normalName, casterUnit, duration, spellId)
-    if seenTotemAuras[normalName] or not normalName:find("totem") then return end
-    seenTotemAuras[normalName] = true
+    local looksLikeTotem = normalName:find("totem") or (casterUnit and not STANDARD_CASTERS[casterUnit])
+    if not looksLikeTotem then return end
+    local key = normalName .. "|" .. tostring(casterUnit)
+    if seenTotemAuras[key] then return end
+    seenTotemAuras[key] = true
     BuffMe_Debug("TOTEM HARVEST: aura=\"" .. buffName .. "\" unit=" .. unit ..
         " spellId=" .. tostring(spellId) .. " sourceUnit=" .. tostring(casterUnit) ..
         " duration=" .. tostring(duration))

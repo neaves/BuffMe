@@ -1,5 +1,26 @@
 ﻿local PARTY_UNITS = { "player", "party1", "party2", "party3", "party4" }
 
+-- TOTEM HARVESTING (2026-12-08, user request): Shaman totems are a persistent minion
+-- that applies an aura to nearby group members -- the user wants to add curated
+-- support for them (SpellDB.lua already has `auraToTypeGroup` entries like
+-- "manaspringtotem"/"watertotems" for RECOGNIZING a totem buff by name, but nothing
+-- castable yet). Before any of that can be built, we need to confirm what the totem's
+-- own AURA actually looks like in this client's aura data -- its exact display name,
+-- numeric spellId, and `sourceUnit` (the user's hunch is it's cast by the totem
+-- minion, not the shaman player unit directly, which would need its own handling
+-- distinct from every other buff in this addon). Logs the FIRST time any new
+-- totem-named aura is seen this session (gated behind diagnosticMode, same as every
+-- other BuffMe_Debug call, so it's free when off) -- read BuffMeCharDB.diagnosticLog
+-- after a shaman party member drops totems nearby. Remove once totems are curated.
+local seenTotemAuras = {}
+local function HarvestTotemAura(unit, buffName, normalName, casterUnit, duration, spellId)
+    if seenTotemAuras[normalName] or not normalName:find("totem") then return end
+    seenTotemAuras[normalName] = true
+    BuffMe_Debug("TOTEM HARVEST: aura=\"" .. buffName .. "\" unit=" .. unit ..
+        " spellId=" .. tostring(spellId) .. " sourceUnit=" .. tostring(casterUnit) ..
+        " duration=" .. tostring(duration))
+end
+
 -- true if `unit` is the player or a party-member token — used to gate partyOnly spells,
 -- which can be targeted via any non-party unit token (the BuffMe button's "target",
 -- Clique's "mouseover", etc.), not just "target".
@@ -172,9 +193,11 @@ local function ScanPartyAuras()
             auraMap[unit] = {}
             local i = 1
             while true do
-                local buffName, _, _, _, _, _, _, casterUnit = BuffMe_UnitBuffCompat(unit, i)
+                local buffName, _, _, _, _, duration, _, casterUnit, _, spellId =
+                    BuffMe_UnitBuffCompat(unit, i)
                 if not buffName then break end
                 local normalName = BuffMe_NormalizeName(buffName)
+                HarvestTotemAura(unit, buffName, normalName, casterUnit, duration, spellId)
                 -- Only a real castable spell's own auraName trusts auraToTypeGroup for
                 -- FULL coverage -- anything else (even if auraToTypeGroup happens to have
                 -- a stale/promoted entry for it from a past discovery) always resolves

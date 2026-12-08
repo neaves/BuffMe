@@ -38,12 +38,17 @@ end
 -- prompted in the conversation this session for the bigger-picture implication (BuffMe's
 -- whole design depends on reading buffs, which may be systematically unreliable in
 -- exactly the moment -- combat -- that matters most for a buff-management addon).
+-- `spellId` (2026-12-08, totem harvesting) is appended as a 10th return value, past
+-- the legacy 9-value tuple every existing caller destructures positionally -- adding a
+-- trailing value is backward-compatible (Lua silently drops extra results from a
+-- fixed-count multiple assignment), so no existing call site needs to change.
 function BuffMe_UnitBuffCompat(unit, index)
     if not (C_UnitAuras and C_UnitAuras.GetAuraDataByIndex) then return nil end
     local ok, aura = pcall(C_UnitAuras.GetAuraDataByIndex, unit, index, "HELPFUL")
     if not ok or not aura then return nil end
     return aura.name, nil, aura.icon, aura.applications, aura.dispelName,
-           aura.duration, aura.expirationTime, aura.sourceUnit, aura.isStealable
+           aura.duration, aura.expirationTime, aura.sourceUnit, aura.isStealable,
+           aura.spellId
 end
 
 -- GetNumTrackingTypes/GetTrackingInfo are gone on this client (confirmed in-game:

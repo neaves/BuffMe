@@ -890,6 +890,33 @@ BuffMe_OfficialDB = {
         [9885]  = { name = "Mark of the Wild", auraName = "Mark of the Wild", priority = 5, spellRank = 7, minTargetLevel = 60 },
         [21849] = { name = "Gift of the Wild", auraName = "Gift of the Wild", priority = 5, groupCast = true, minTargetLevel = 50 },
         [467]   = { name = "Thorns",           auraName = "Thorns",           priority = 5, minTargetLevel = 6 },
+
+        -- Shaman Totems. CONFIRMED live (2026-12-08, level-4 Shaman "Anya Neaves",
+        -- diagnostic-log harvest): the summoned totem is a real targetable NPC, and
+        -- the aura it grants party members near it is attributed directly to the
+        -- CASTER (sourceUnit read back as "player"/the normal caster token, exactly
+        -- like any other buff) -- not a separate totem-minion unit, despite totems
+        -- being a persistent object dropped on the ground rather than a direct cast
+        -- on a recipient. The one real wrinkle: the APPLIED AURA'S NAME IS NOT THE
+        -- SPELL'S NAME -- "Stoneskin Totem" (spellId 8071) grants an aura simply
+        -- named "Stoneskin". Do not assume this "drop the trailing 'Totem'" pattern
+        -- holds for any other totem without harvesting it too -- confirmed for this
+        -- one totem only.
+        --
+        -- `groupCast = true` (not because it hits everyone from one cast the way a
+        -- Prayer/Greater spell does, but because a totem can only ever be cast at the
+        -- caster's own feet -- there is no "aim this at party2" interaction at all).
+        -- Reusing groupCast here forces bestUnit back to "player" regardless of whose
+        -- coverage gap triggered the suggestion, which is exactly the semantics a
+        -- totem needs and was already built for a different reason -- see
+        -- GetNextCast's groupCast override in optimizer.lua.
+        -- `partyOnly = true` additionally keeps "target" out of consideration for it
+        -- entirely (a totem is party/raid business, never a freestanding single-
+        -- target cast) -- per the user's own description of this mechanic.
+        [8071] = {
+            name = "Stoneskin Totem", auraName = "Stoneskin", priority = 5,
+            groupCast = true, partyOnly = true, minTargetLevel = 4,
+        },
     },
 
     -- [normalizedAuraName] = typeGroup -- see the file-level comment block at the top for
@@ -949,12 +976,15 @@ BuffMe_OfficialDB = {
 
         -- Shaman totems -- categorized here for correct recognition of a Shaman party
         -- member's buffs (so e.g. "Strength of Earth Totem" never gets accidentally
-        -- keyword-merged into an unrelated typeGroup), but deliberately NOT added to the
-        -- spells{} table above: totems are dropped on the ground with no unit target at
-        -- all, a materially different interaction than every other spell in this file,
-        -- and this addon's cast-selection flow has never been built or tested for that
-        -- pattern. Suggesting one here would risk a confidently-wrong recommendation,
-        -- not just a silently-ignored one -- treat totems as recognize-only for now.
+        -- keyword-merged into an unrelated typeGroup).
+        --
+        -- UPDATE (2026-12-08): Stoneskin Totem is now a real spells{} entry (spellId
+        -- 8071, above) -- live-confirmed data showed totems DON'T need the special
+        -- no-target handling originally feared (see that entry's own comment: the
+        -- caster is attributed normally, and `groupCast`/`partyOnly` already model
+        -- "always casts on yourself" correctly). The other 8 totems below remain
+        -- recognize-only until each gets its own harvest to confirm its real aura
+        -- name (see the correction comment just above the list).
         --
         -- RE-VERIFIED (2026-12-05, static-curation initiative): this reasoning still
         -- holds, confirmed by re-reading this exact comment before attempting to add
@@ -973,9 +1003,19 @@ BuffMe_OfficialDB = {
         --   Windfury Totem: level 32             Totem of Wrath: level 50 (BuffBroker only)
         --   Wrath of Air Totem: level 64 (BuffBroker only -- absent from WhatsTraining,
         --     a TBC-era totem that may not exist in this client's classic-era kit)
+        -- CORRECTED (2026-12-08, confirmed live): every key below this comment was
+        -- built by normalizing the SPELL's name, on the (now-disproven) assumption
+        -- that the aura it grants is named the same thing. Confirmed false for
+        -- Stoneskin Totem -- the spell is "Stoneskin Totem" but the aura it actually
+        -- grants is just "Stoneskin" (see the real spells{} entry for spellId 8071
+        -- above). `stoneskintotem` below is fixed to the real aura name (`stoneskin`).
+        -- The other 8 keys are UNCONFIRMED and likely have the same bug -- each needs
+        -- its own in-game harvest (drop the totem, read BuffMeCharDB.diagnosticLog's
+        -- "Buff gained" line for its real aura name) before being added as a real
+        -- spells{} entry or trusted as a recognition key.
         manaspringtotem      = "watertotems",
         healingstreamtotem   = "watertotems",
-        stoneskintotem       = "earthtotems",
+        stoneskin            = "earthtotems",
         strengthofearthtotem = "earthtotems",
         searingtotem         = "firetotems",
         flametonguetotem     = "firetotems",

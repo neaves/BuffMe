@@ -21,6 +21,7 @@ local CASE_FILES = {
     "priest",
     "mage",
     "druid",
+    "shaman",
     "engine_mechanics",
     "party_scenarios",
 }

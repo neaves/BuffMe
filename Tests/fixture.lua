@@ -50,17 +50,22 @@ local function buildUnit(def, defaults)
     }
 end
 
--- Resolve a list of spell/aura display names (e.g. "Blessing of Might") against the
--- real, curated BuffMe_OfficialDB[""].spells table, pulling in EVERY rank entry that
--- shares that auraName (so downranking test cases work without hand-listing every
--- spellId). Returns a fresh BuffMeCharDB.spells-shaped table.
+-- Resolve a list of SPELL display names (what you'd see in the spellbook, e.g.
+-- "Blessing of Might" or "Stoneskin Totem") against the real, curated
+-- BuffMe_OfficialDB[""].spells table, pulling in EVERY rank entry that shares that
+-- spell name (so downranking test cases work without hand-listing every spellId).
+-- Matched against `entry.name`, NOT `entry.auraName` -- those are usually identical,
+-- but NOT for totems (the spell "Stoneskin Totem" grants an aura just named
+-- "Stoneskin") -- knownSpellNames means "spells the player has learned," which is a
+-- `name` concept, not an `auraName` one. Returns a fresh BuffMeCharDB.spells-shaped
+-- table.
 local function resolveKnownSpells(names)
     local official = BuffMe_OfficialDB[""]
     local wanted = {}
     for _, n in ipairs(names or {}) do wanted[n] = true end
     local spells = {}
     for spellId, entry in pairs(official.spells) do
-        if wanted[entry.auraName] then
+        if wanted[entry.name] then
             local copy = {}
             for k, v in pairs(entry) do copy[k] = v end
             spells[spellId] = copy

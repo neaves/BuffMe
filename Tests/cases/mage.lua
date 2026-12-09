@@ -5,10 +5,12 @@ local presets = dofile("Tests/cases/presets.lua")
 
 local cases = {
     {
-        name = "Arcane Intellect downranking: level-35 target gets rank 3",
+        -- Thresholds corrected 2026-12-08: rank 4's floor is 28 (rank 3's learn
+        -- level), so a level-35 target qualifies for rank 4.
+        name = "Arcane Intellect downranking: level-35 target gets rank 4",
         player = { knownSpellNames = { "Arcane Intellect" }, auras = { "Arcane Intellect" } },
         target = { name = "Mid Level Target", level = 35 },
-        expect = { auraName = "Arcane Intellect", unit = "target", spellRank = 3 },
+        expect = { auraName = "Arcane Intellect", unit = "target", spellRank = 4 },
     },
     {
         name = "known Arcane Brilliance always wins over single-target rank, cast on player",

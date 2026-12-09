@@ -9,10 +9,12 @@ local presets = dofile("Tests/cases/presets.lua")
 
 return {
     {
-        name = "Mark of the Wild downranking: level-25 target gets rank 3",
+        -- Thresholds corrected 2026-12-08: rank 4's floor is 20 (rank 3's learn
+        -- level), so a level-25 target qualifies for rank 4.
+        name = "Mark of the Wild downranking: level-25 target gets rank 4",
         player = { knownSpellNames = { "Mark of the Wild" }, auras = { "Mark of the Wild" } },
         target = { name = "Mid Level Target", level = 25 },
-        expect = { auraName = "Mark of the Wild", unit = "target", spellRank = 3 },
+        expect = { auraName = "Mark of the Wild", unit = "target", spellRank = 4 },
     },
     {
         name = "known Gift of the Wild always wins over single-target rank, cast on player",

@@ -79,16 +79,23 @@ return {
         expect = nil,
     },
     {
-        name = "downranking: level-10 target gets Blessing of Might rank 1, not suppressed",
+        -- CORRECTED 2026-12-08 (real minTargetLevel data, see SpellDB.lua's own
+        -- comment): a rank's floor is the PREVIOUS rank's learn level, not its own --
+        -- rank 2's floor is 4 (rank 1's learn level), so a level-10 target qualifies
+        -- for rank 2, not rank 1.
+        name = "downranking: level-10 target gets Blessing of Might rank 2 (not rank 3)",
         player = { knownSpellNames = { "Blessing of Might" }, auras = { "Blessing of Might" } },
         target = { name = "Low Level Target", level = 10 },
-        expect = { auraName = "Blessing of Might", unit = "target", spellRank = 1 },
+        expect = { auraName = "Blessing of Might", unit = "target", spellRank = 2 },
     },
     {
-        name = "suppression: target below even rank 1's level floor gets no suggestion",
+        -- Rank 1 has NO floor (no previous rank to inherit one from) -- it is never
+        -- suppressed, confirmed live (user could always cast the lowest rank). A
+        -- level-1 target still gets rank 1, not "no suggestion".
+        name = "rank 1 has no floor: even a level-1 target gets Blessing of Might rank 1",
         player = { knownSpellNames = { "Blessing of Might" }, auras = { "Blessing of Might" } },
-        target = { name = "Too Low Target", level = 3 },
-        expect = nil,
+        target = { name = "Minimum Level Target", level = 1 },
+        expect = { auraName = "Blessing of Might", unit = "target", spellRank = 1 },
     },
     {
         -- REGRESSION (6fc817a / the CanCastSpellOnUnit redesign): an out-of-range

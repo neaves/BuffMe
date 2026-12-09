@@ -718,44 +718,48 @@ BuffMe_OfficialDB = {
         -- Blessing of Wisdom's chain independently re-confirmed by the user reading
         -- their own spellbook with "show all ranks" enabled (exact match).
         --
-        -- CORRECTED AGAIN (2026-12-08, user empirical testing -- 5 live in-game casts
-        -- of Blessing of Might ranks 3-6 against targets levels 10/14/21/22/36):
-        -- `minTargetLevel` here used to be each rank's OWN trainer/learn level --
-        -- WRONG. The server's real "Target is too low level" check for rank N uses
-        -- the PREVIOUS rank's (N-1) learn level, not rank N's own -- e.g. rank 4
-        -- (trained at 32) actually only requires the target be level 22+ (rank 3's
-        -- own learn level), confirmed by live casts succeeding at 22 and failing at
-        -- 21. Rank 1 has no previous rank, so it has NO floor at all -- castable on
-        -- any target regardless of level. All 5 test points fit this exactly with
-        -- zero contradiction (see project memory for the full worked table) --
-        -- `IsBestRankFor` (optimizer.lua) needed NO code change, only this data
-        -- correction. Confirmed directly on Blessing of Might only -- Wisdom below
-        -- and every other multi-rank family further down this file got the same
-        -- shift-by-one-rank correction by EXTRAPOLATION (same general server
-        -- mechanic, not independently re-tested per spell) -- flagged per-family.
+        -- CORRECTED AGAIN (2026-12-08, user empirical testing + external confirmation):
+        -- the real server rule is `minTargetLevel = ownLearnLevel - 10`, clamped to "no
+        -- floor" when that goes to 1 or below. An earlier pass this session tried
+        -- "previous rank's learn level" instead -- that fit every Blessing of Might
+        -- data point (5 live test casts, ranks 3-6, target levels 10/14/21/22/36)
+        -- PERFECTLY too, because Might's ranks happen to be spaced almost exactly 10
+        -- levels apart, making the two formulas numerically indistinguishable on that
+        -- spell alone. The disambiguating case was Blessing of KINGS (just below) --
+        -- genuinely single-rank, so "previous rank" has nothing to anchor to and would
+        -- predict NO floor at all, but the user confirmed live that Kings (learned at
+        -- 20) fails on a level-1 target and succeeds on a level-10 target -- exactly
+        -- `20 - 10 = 10`, and a flat contradiction of "previous rank." `IsBestRankFor`
+        -- (optimizer.lua) needed NO code change either time -- only this data formula.
+        -- Confirmed directly (Blessing of Might ranks + Kings) -- every other
+        -- multi-rank/single-rank family further down this file got the SAME formula
+        -- applied by EXTRAPOLATION (not independently re-tested per spell).
         [19740] = { name = "Blessing of Might", auraName = "Blessing of Might", priority = 5, rank = 1, spellRank = 1 },
-        [19834] = { name = "Blessing of Might", auraName = "Blessing of Might", priority = 5, rank = 1, spellRank = 2, minTargetLevel = 4 },
+        [19834] = { name = "Blessing of Might", auraName = "Blessing of Might", priority = 5, rank = 1, spellRank = 2, minTargetLevel = 2 },
         [19835] = { name = "Blessing of Might", auraName = "Blessing of Might", priority = 5, rank = 1, spellRank = 3, minTargetLevel = 12 },
         [19836] = { name = "Blessing of Might", auraName = "Blessing of Might", priority = 5, rank = 1, spellRank = 4, minTargetLevel = 22 },
         [19837] = { name = "Blessing of Might", auraName = "Blessing of Might", priority = 5, rank = 1, spellRank = 5, minTargetLevel = 32 },
         [19838] = { name = "Blessing of Might", auraName = "Blessing of Might", priority = 5, rank = 1, spellRank = 6, minTargetLevel = 42 },
-        [25291] = { name = "Blessing of Might", auraName = "Blessing of Might", priority = 5, rank = 1, spellRank = 7, minTargetLevel = 52 },
+        [25291] = { name = "Blessing of Might", auraName = "Blessing of Might", priority = 5, rank = 1, spellRank = 7, minTargetLevel = 50 },
         -- `manaOnly` (2026-12-05, user request): grants mana regen, so never worth
         -- offering to a unit whose power type isn't Mana (a Rogue/Warrior/feral Druid/
         -- etc gets nothing from it). See SelectSpellForGroup's manaOnly check.
-        -- minTargetLevel shifted down one rank 2026-12-08, same correction as Might
-        -- above -- EXTRAPOLATED from Might's testing, not independently confirmed.
-        [19742] = { name = "Blessing of Wisdom", auraName = "Blessing of Wisdom", priority = 5, rank = 2, manaOnly = true, spellRank = 1 },
+        -- minTargetLevel = ownLearnLevel - 10 (2026-12-08 correction, see Might's
+        -- comment above) -- EXTRAPOLATED from Might/Kings testing, not independently
+        -- confirmed for Wisdom.
+        [19742] = { name = "Blessing of Wisdom", auraName = "Blessing of Wisdom", priority = 5, rank = 2, manaOnly = true, spellRank = 1, minTargetLevel = 4 },
         [19850] = { name = "Blessing of Wisdom", auraName = "Blessing of Wisdom", priority = 5, rank = 2, manaOnly = true, spellRank = 2, minTargetLevel = 14 },
         [19852] = { name = "Blessing of Wisdom", auraName = "Blessing of Wisdom", priority = 5, rank = 2, manaOnly = true, spellRank = 3, minTargetLevel = 24 },
         [19853] = { name = "Blessing of Wisdom", auraName = "Blessing of Wisdom", priority = 5, rank = 2, manaOnly = true, spellRank = 4, minTargetLevel = 34 },
         [19854] = { name = "Blessing of Wisdom", auraName = "Blessing of Wisdom", priority = 5, rank = 2, manaOnly = true, spellRank = 5, minTargetLevel = 44 },
-        [25290] = { name = "Blessing of Wisdom", auraName = "Blessing of Wisdom", priority = 5, rank = 2, manaOnly = true, spellRank = 6, minTargetLevel = 54 },
+        [25290] = { name = "Blessing of Wisdom", auraName = "Blessing of Wisdom", priority = 5, rank = 2, manaOnly = true, spellRank = 6, minTargetLevel = 50 },
         -- Kings is genuinely single-rank on this client (confirmed: WhatsTraining has
         -- exactly one entry, no "r" field at all, unlike Might/Wisdom's full chains) --
         -- no `spellRank` needed, `IsBestRankFor` always treats a spell with no
-        -- `spellRank` as the one and only correct pick.
-        [20217] = { name = "Blessing of Kings",  auraName = "Blessing of Kings",  priority = 5, rank = 3, minTargetLevel = 20 },
+        -- `spellRank` as the one and only correct pick. minTargetLevel=10 is the
+        -- DIRECTLY CONFIRMED data point (learned at 20, 20-10=10) that disambiguated
+        -- the whole formula -- see the comment above.
+        [20217] = { name = "Blessing of Kings",  auraName = "Blessing of Kings",  priority = 5, rank = 3, minTargetLevel = 10 },
 
         -- Seals: confirmed ineligible (short-duration self-procs, not worth auto-suggesting
         -- like a long buff) and confirmed selfOnly in practice this session. Seal of
@@ -771,18 +775,20 @@ BuffMe_OfficialDB = {
         -- `minTargetLevel` doesn't actually matter for these -- every aura here is
         -- selfOnly (always cast on "player", never a target), so the suppression check
         -- never applies to them -- included anyway for documentation/consistency, and
-        -- in case a future server patch ever makes one targetable.
-        [10292] = { name = "Devotion Aura",         auraName = "Devotion Aura",         priority = 5, selfOnly = true, minTargetLevel = 1 },
-        [10301] = { name = "Retribution Aura",       auraName = "Retribution Aura",       priority = 5, selfOnly = true, minTargetLevel = 16 },
-        [19746] = { name = "Concentration Aura",     auraName = "Concentration Aura",     priority = 5, selfOnly = true, groupCast = true, minTargetLevel = 22 },
+        -- in case a future server patch ever makes one targetable. Values below are
+        -- `ownLearnLevel - 10` (2026-12-08 correction, see Blessing of Might's comment),
+        -- omitted where that goes to 1 or below.
+        [10292] = { name = "Devotion Aura",         auraName = "Devotion Aura",         priority = 5, selfOnly = true },
+        [10301] = { name = "Retribution Aura",       auraName = "Retribution Aura",       priority = 5, selfOnly = true, minTargetLevel = 6 },
+        [19746] = { name = "Concentration Aura",     auraName = "Concentration Aura",     priority = 5, selfOnly = true, groupCast = true, minTargetLevel = 12 },
         -- NOTE: this official-baseline id (19899) is BuffBroker's rank-2 Fire Resistance
         -- Aura; the character actually learns it as spellId 19900 on this server
         -- (confirmed 2026-12-05 via SavedVariables) -- minTargetLevel still reaches the
         -- live 19900 entry via BuffMe_LoadOfficialDB's name-based backstop, same as the
         -- selfOnly flag already does.
-        [19899] = { name = "Fire Resistance Aura",   auraName = "Fire Resistance Aura",   priority = 5, selfOnly = true, minTargetLevel = 36 },
-        [19898] = { name = "Frost Resistance Aura",  auraName = "Frost Resistance Aura",  priority = 5, selfOnly = true, minTargetLevel = 32 },
-        [19896] = { name = "Shadow Resistance Aura", auraName = "Shadow Resistance Aura", priority = 5, selfOnly = true, minTargetLevel = 28 },
+        [19899] = { name = "Fire Resistance Aura",   auraName = "Fire Resistance Aura",   priority = 5, selfOnly = true, minTargetLevel = 26 },
+        [19898] = { name = "Frost Resistance Aura",  auraName = "Frost Resistance Aura",  priority = 5, selfOnly = true, minTargetLevel = 22 },
+        [19896] = { name = "Shadow Resistance Aura", auraName = "Shadow Resistance Aura", priority = 5, selfOnly = true, minTargetLevel = 18 },
 
         -- Righteous Fury: its own category, not an "aura" by this client's own tooltip
         -- framing (a threat/damage-reduction toggle, not a passive stat aura) -- kept
@@ -819,8 +825,9 @@ BuffMe_OfficialDB = {
         -- self-only-redirect/bounced-cast live-learning heuristics already in
         -- BuffMe.lua/spells.lua correct these automatically on first real cast.
         --
-        -- Warrior
-        [6673]  = { name = "Battle Shout",     auraName = "Battle Shout",     priority = 5, minTargetLevel = 1 },
+        -- Warrior. minTargetLevel = ownLearnLevel - 10 (2026-12-08 correction);
+        -- Battle Shout's own learn level (1) goes negative, so no floor at all.
+        [6673]  = { name = "Battle Shout",     auraName = "Battle Shout",     priority = 5 },
         -- Commanding Shout's minTargetLevel is deliberately LEFT UNSET: WhatsTraining's
         -- generated Warrior data has NO Commanding Shout entry at all ("not present in
         -- this client's kit"), while BuffBroker has only a single oddly-high data point
@@ -835,43 +842,42 @@ BuffMe_OfficialDB = {
         -- buffs (one recipient per cast), same shape as a Blessing, so rank selection
         -- matters for them the same way. Full chains read directly from
         -- WhatsTraining\Classes\Priest.lua.
-        -- minTargetLevel shifted down one rank 2026-12-08 (see the Blessing of Might
-        -- comment above for the full story -- real floor is the PREVIOUS rank's learn
-        -- level, rank 1 has none). EXTRAPOLATED from Might's testing, not
-        -- independently confirmed for Fortitude.
+        -- minTargetLevel = ownLearnLevel - 10 (2026-12-08 correction, see Blessing of
+        -- Might's comment above for the full story). EXTRAPOLATED from Might/Kings
+        -- testing, not independently confirmed for Fortitude.
         [1243]  = { name = "Power Word: Fortitude", auraName = "Power Word: Fortitude", priority = 5, spellRank = 1 },
-        [1244]  = { name = "Power Word: Fortitude", auraName = "Power Word: Fortitude", priority = 5, spellRank = 2, minTargetLevel = 1 },
-        [1245]  = { name = "Power Word: Fortitude", auraName = "Power Word: Fortitude", priority = 5, spellRank = 3, minTargetLevel = 12 },
-        [2791]  = { name = "Power Word: Fortitude", auraName = "Power Word: Fortitude", priority = 5, spellRank = 4, minTargetLevel = 24 },
-        [10937] = { name = "Power Word: Fortitude", auraName = "Power Word: Fortitude", priority = 5, spellRank = 5, minTargetLevel = 36 },
-        [10938] = { name = "Power Word: Fortitude", auraName = "Power Word: Fortitude", priority = 5, spellRank = 6, minTargetLevel = 48 },
+        [1244]  = { name = "Power Word: Fortitude", auraName = "Power Word: Fortitude", priority = 5, spellRank = 2, minTargetLevel = 2 },
+        [1245]  = { name = "Power Word: Fortitude", auraName = "Power Word: Fortitude", priority = 5, spellRank = 3, minTargetLevel = 14 },
+        [2791]  = { name = "Power Word: Fortitude", auraName = "Power Word: Fortitude", priority = 5, spellRank = 4, minTargetLevel = 26 },
+        [10937] = { name = "Power Word: Fortitude", auraName = "Power Word: Fortitude", priority = 5, spellRank = 5, minTargetLevel = 38 },
+        [10938] = { name = "Power Word: Fortitude", auraName = "Power Word: Fortitude", priority = 5, spellRank = 6, minTargetLevel = 50 },
         -- Prayer of Fortitude is the GROUP-CAST raid-wide version (one self-cast hits
         -- everyone at once, same magnitude for all) -- no individual recipient to
         -- downrank for, so it stays single-entry like every other "Greater"/"Prayer of"
         -- variant in this file.
-        [21562] = { name = "Prayer of Fortitude",    auraName = "Prayer of Fortitude",    priority = 5, groupCast = true, minTargetLevel = 48 },
+        [21562] = { name = "Prayer of Fortitude",    auraName = "Prayer of Fortitude",    priority = 5, groupCast = true, minTargetLevel = 38 },
         -- `manaOnly` (2026-12-05, user request) -- see Blessing of Wisdom's comment
         -- above for the full reasoning; same mana-regen rationale applies here.
         -- Divine Spirit's 4-rank chain is flagged `est = true` in WhatsTraining itself
         -- (lower confidence than Fortitude's) -- kept anyway since it's the only source
         -- available and an overly-conservative rank choice is harmless (worst case,
         -- the target gets a slightly lower rank than strictly necessary).
-        -- minTargetLevel shifted down one rank 2026-12-08, same correction as
-        -- Blessing of Might -- EXTRAPOLATED, not independently confirmed.
-        [14752] = { name = "Divine Spirit", auraName = "Divine Spirit", priority = 5, manaOnly = true, spellRank = 1 },
+        -- minTargetLevel = ownLearnLevel - 10 (2026-12-08 correction) -- EXTRAPOLATED,
+        -- not independently confirmed.
+        [14752] = { name = "Divine Spirit", auraName = "Divine Spirit", priority = 5, manaOnly = true, spellRank = 1, minTargetLevel = 20 },
         [14818] = { name = "Divine Spirit", auraName = "Divine Spirit", priority = 5, manaOnly = true, spellRank = 2, minTargetLevel = 30 },
         [14819] = { name = "Divine Spirit", auraName = "Divine Spirit", priority = 5, manaOnly = true, spellRank = 3, minTargetLevel = 40 },
         [27841] = { name = "Divine Spirit", auraName = "Divine Spirit", priority = 5, manaOnly = true, spellRank = 4, minTargetLevel = 50 },
-        [27681] = { name = "Prayer of Spirit",       auraName = "Prayer of Spirit",       priority = 5, groupCast = true, minTargetLevel = 60 },
+        [27681] = { name = "Prayer of Spirit",       auraName = "Prayer of Spirit",       priority = 5, groupCast = true, minTargetLevel = 50 },
         -- Inner Fire has always been self-only in every era of WoW -- the one flag here
         -- confident enough to set without a live confirmation.
         [588]   = { name = "Inner Fire",             auraName = "Inner Fire",             priority = 5, selfOnly = true },
-        -- minTargetLevel shifted down one rank 2026-12-08, same correction as
-        -- Blessing of Might -- EXTRAPOLATED, not independently confirmed.
-        [976]   = { name = "Shadow Protection", auraName = "Shadow Protection", priority = 5, spellRank = 1 },
-        [10957] = { name = "Shadow Protection", auraName = "Shadow Protection", priority = 5, spellRank = 2, minTargetLevel = 30 },
-        [10958] = { name = "Shadow Protection", auraName = "Shadow Protection", priority = 5, spellRank = 3, minTargetLevel = 42 },
-        [27683] = { name = "Prayer of Shadow Protection", auraName = "Prayer of Shadow Protection", priority = 5, groupCast = true, minTargetLevel = 56 },
+        -- minTargetLevel = ownLearnLevel - 10 (2026-12-08 correction) -- EXTRAPOLATED,
+        -- not independently confirmed.
+        [976]   = { name = "Shadow Protection", auraName = "Shadow Protection", priority = 5, spellRank = 1, minTargetLevel = 20 },
+        [10957] = { name = "Shadow Protection", auraName = "Shadow Protection", priority = 5, spellRank = 2, minTargetLevel = 32 },
+        [10958] = { name = "Shadow Protection", auraName = "Shadow Protection", priority = 5, spellRank = 3, minTargetLevel = 46 },
+        [27683] = { name = "Prayer of Shadow Protection", auraName = "Prayer of Shadow Protection", priority = 5, groupCast = true, minTargetLevel = 46 },
 
         -- Mage. Brilliance's two "Dalaran" entries are Wrath-era city buffs -- may not
         -- exist on this client at all; harmless if so (same silent-never-offered fallback
@@ -881,45 +887,48 @@ BuffMe_OfficialDB = {
         -- -- minTargetLevel deliberately left unset, no source to seed it from.
         -- Arcane Intellect: single-target, same real-downranking treatment as the
         -- Priest buffs above. Full chain from WhatsTraining\Classes\Mage.lua.
-        -- minTargetLevel shifted down one rank 2026-12-08, same correction as
-        -- Blessing of Might -- EXTRAPOLATED, not independently confirmed.
+        -- minTargetLevel = ownLearnLevel - 10 (2026-12-08 correction) -- EXTRAPOLATED,
+        -- not independently confirmed.
         [1459]  = { name = "Arcane Intellect", auraName = "Arcane Intellect", priority = 5, spellRank = 1 },
-        [1460]  = { name = "Arcane Intellect", auraName = "Arcane Intellect", priority = 5, spellRank = 2, minTargetLevel = 1 },
-        [1461]  = { name = "Arcane Intellect", auraName = "Arcane Intellect", priority = 5, spellRank = 3, minTargetLevel = 14 },
-        [10156] = { name = "Arcane Intellect", auraName = "Arcane Intellect", priority = 5, spellRank = 4, minTargetLevel = 28 },
-        [10157] = { name = "Arcane Intellect", auraName = "Arcane Intellect", priority = 5, spellRank = 5, minTargetLevel = 42 },
-        [23028] = { name = "Arcane Brilliance", auraName = "Arcane Brilliance", priority = 5, groupCast = true, minTargetLevel = 56 },
+        [1460]  = { name = "Arcane Intellect", auraName = "Arcane Intellect", priority = 5, spellRank = 2, minTargetLevel = 4 },
+        [1461]  = { name = "Arcane Intellect", auraName = "Arcane Intellect", priority = 5, spellRank = 3, minTargetLevel = 18 },
+        [10156] = { name = "Arcane Intellect", auraName = "Arcane Intellect", priority = 5, spellRank = 4, minTargetLevel = 32 },
+        [10157] = { name = "Arcane Intellect", auraName = "Arcane Intellect", priority = 5, spellRank = 5, minTargetLevel = 46 },
+        [23028] = { name = "Arcane Brilliance", auraName = "Arcane Brilliance", priority = 5, groupCast = true, minTargetLevel = 46 },
         [61024] = { name = "Dalaran Intellect",  auraName = "Dalaran Intellect",  priority = 5 },
         [61316] = { name = "Dalaran Brilliance", auraName = "Dalaran Brilliance", priority = 5, groupCast = true },
-        [6117]  = { name = "Mage Armor",   auraName = "Mage Armor",   priority = 5, selfOnly = true, minTargetLevel = 34 },
-        [168]   = { name = "Frost Armor",  auraName = "Frost Armor",  priority = 5, selfOnly = true, minTargetLevel = 1 },
-        [7302]  = { name = "Ice Armor",    auraName = "Ice Armor",    priority = 5, selfOnly = true, minTargetLevel = 30 },
+        -- Armor stances are selfOnly -- minTargetLevel is inert for them (see the
+        -- Paladin Auras comment above), kept for documentation consistency anyway.
+        [6117]  = { name = "Mage Armor",   auraName = "Mage Armor",   priority = 5, selfOnly = true, minTargetLevel = 24 },
+        [168]   = { name = "Frost Armor",  auraName = "Frost Armor",  priority = 5, selfOnly = true },
+        [7302]  = { name = "Ice Armor",    auraName = "Ice Armor",    priority = 5, selfOnly = true, minTargetLevel = 20 },
         -- Molten Armor has NO WhatsTraining entry at all (absent from this client's Mage
         -- kit per that source) -- minTargetLevel sourced from BuffBroker alone (62) since
         -- it's the only one of the two with any data for it.
-        [30482] = { name = "Molten Armor", auraName = "Molten Armor", priority = 5, selfOnly = true, minTargetLevel = 62 },
+        [30482] = { name = "Molten Armor", auraName = "Molten Armor", priority = 5, selfOnly = true, minTargetLevel = 52 },
 
         -- Warlock -- armor stances are self-only in every era.
-        [687]   = { name = "Demon Skin",  auraName = "Demon Skin",  priority = 5, selfOnly = true, minTargetLevel = 1 },
-        [706]   = { name = "Demon Armor", auraName = "Demon Armor", priority = 5, selfOnly = true, minTargetLevel = 20 },
+        [687]   = { name = "Demon Skin",  auraName = "Demon Skin",  priority = 5, selfOnly = true },
+        [706]   = { name = "Demon Armor", auraName = "Demon Armor", priority = 5, selfOnly = true, minTargetLevel = 10 },
         -- Fel Armor: same situation as Molten Armor above -- absent from WhatsTraining,
         -- BuffBroker-only data point (62).
-        [28176] = { name = "Fel Armor",   auraName = "Fel Armor",   priority = 5, selfOnly = true, minTargetLevel = 62 },
+        [28176] = { name = "Fel Armor",   auraName = "Fel Armor",   priority = 5, selfOnly = true, minTargetLevel = 52 },
 
         -- Druid. Mark of the Wild is single-target -- real downranking, full 7-rank
         -- chain from WhatsTraining\Classes\Druid.lua. Gift of the Wild is the
         -- group-cast raid-wide version (no individual recipient), stays single-entry.
-        -- minTargetLevel shifted down one rank 2026-12-08, same correction as
-        -- Blessing of Might -- EXTRAPOLATED, not independently confirmed.
+        -- minTargetLevel = ownLearnLevel - 10 (2026-12-08 correction) -- EXTRAPOLATED,
+        -- not independently confirmed.
         [1126]  = { name = "Mark of the Wild", auraName = "Mark of the Wild", priority = 5, spellRank = 1 },
-        [5232]  = { name = "Mark of the Wild", auraName = "Mark of the Wild", priority = 5, spellRank = 2, minTargetLevel = 1 },
+        [5232]  = { name = "Mark of the Wild", auraName = "Mark of the Wild", priority = 5, spellRank = 2 },
         [6756]  = { name = "Mark of the Wild", auraName = "Mark of the Wild", priority = 5, spellRank = 3, minTargetLevel = 10 },
         [5234]  = { name = "Mark of the Wild", auraName = "Mark of the Wild", priority = 5, spellRank = 4, minTargetLevel = 20 },
         [8907]  = { name = "Mark of the Wild", auraName = "Mark of the Wild", priority = 5, spellRank = 5, minTargetLevel = 30 },
         [9884]  = { name = "Mark of the Wild", auraName = "Mark of the Wild", priority = 5, spellRank = 6, minTargetLevel = 40 },
         [9885]  = { name = "Mark of the Wild", auraName = "Mark of the Wild", priority = 5, spellRank = 7, minTargetLevel = 50 },
-        [21849] = { name = "Gift of the Wild", auraName = "Gift of the Wild", priority = 5, groupCast = true, minTargetLevel = 50 },
-        [467]   = { name = "Thorns",           auraName = "Thorns",           priority = 5, minTargetLevel = 6 },
+        [21849] = { name = "Gift of the Wild", auraName = "Gift of the Wild", priority = 5, groupCast = true, minTargetLevel = 40 },
+        -- Thorns' own learn level (6) goes negative at -10, so no floor at all.
+        [467]   = { name = "Thorns",           auraName = "Thorns",           priority = 5 },
 
         -- Shaman Totems. CONFIRMED live (2026-12-08, level-4 Shaman "Anya Neaves",
         -- diagnostic-log harvest): the summoned totem is a real targetable NPC, and
@@ -943,9 +952,13 @@ BuffMe_OfficialDB = {
         -- `partyOnly = true` additionally keeps "target" out of consideration for it
         -- entirely (a totem is party/raid business, never a freestanding single-
         -- target cast) -- per the user's own description of this mechanic.
+        -- minTargetLevel omitted (2026-12-08 correction): ownLearnLevel - 10 = -6,
+        -- i.e. no floor at all -- see Blessing of Might's comment above for the
+        -- formula. Also moot in practice for a groupCast entry with no spellRank
+        -- (see priest.lua test comments on IsBestRankFor's short-circuit gap).
         [8071] = {
             name = "Stoneskin Totem", auraName = "Stoneskin", priority = 5,
-            groupCast = true, partyOnly = true, minTargetLevel = 4,
+            groupCast = true, partyOnly = true,
         },
     },
 

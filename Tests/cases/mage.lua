@@ -5,8 +5,8 @@ local presets = dofile("Tests/cases/presets.lua")
 
 local cases = {
     {
-        -- Thresholds corrected 2026-12-08: rank 4's floor is 28 (rank 3's learn
-        -- level), so a level-35 target qualifies for rank 4.
+        -- Thresholds corrected 2026-12-08: rank 4 (learned at 42) floors at
+        -- 42-10=32, so a level-35 target qualifies for rank 4.
         name = "Arcane Intellect downranking: level-35 target gets rank 4",
         player = { knownSpellNames = { "Arcane Intellect" }, auras = { "Arcane Intellect" } },
         target = { name = "Mid Level Target", level = 35 },

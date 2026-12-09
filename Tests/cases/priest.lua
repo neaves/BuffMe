@@ -15,9 +15,9 @@ local presets = dofile("Tests/cases/presets.lua")
 
 return {
     {
-        -- Thresholds corrected 2026-12-08 (see SpellDB.lua): a rank's floor is the
-        -- PREVIOUS rank's learn level -- rank 4's floor is 24 (rank 3's learn level),
-        -- so a level-30 target qualifies for rank 4.
+        -- Thresholds corrected 2026-12-08 (see SpellDB.lua): a rank's floor is its
+        -- OWN learn level minus 10 -- rank 4 (learned at 36) floors at 26, so a
+        -- level-30 target qualifies for rank 4.
         name = "Fortitude downranking: level-30 target gets rank 4 (not rank 5)",
         player = { knownSpellNames = { "Power Word: Fortitude" }, auras = { "Power Word: Fortitude" } },
         target = { name = "Mid Level Target", level = 30 },
@@ -30,8 +30,8 @@ return {
         expect = { auraName = "Prayer of Fortitude", unit = "player" },
     },
     {
-        -- Thresholds corrected 2026-12-08: rank 3's floor is 40 (rank 2's learn
-        -- level), so a level-45 target qualifies for rank 3.
+        -- Thresholds corrected 2026-12-08: rank 3 (learned at 50) floors at
+        -- 50-10=40, so a level-45 target qualifies for rank 3.
         name = "Divine Spirit downranking: level-45 mana target gets rank 3",
         player = { knownSpellNames = { "Divine Spirit" }, auras = { "Divine Spirit" } },
         target = { name = "Mana Target", level = 45, powerType = "mana" },
@@ -44,12 +44,22 @@ return {
         expect = nil,
     },
     {
-        -- Rank 1 has NO floor (no previous rank) -- it is never suppressed. A
-        -- level-20 mana target still gets rank 1, not "no suggestion".
-        name = "Divine Spirit rank 1 has no floor: a low-level mana target still gets rank 1",
+        -- Rank 1's own floor is 30-10=20 (NOT "no floor" -- unlike Blessing of
+        -- Might/Mark of the Wild/etc. whose rank 1 learn level is low enough that
+        -- subtracting 10 goes negative, Divine Spirit's rank 1 is learned at 30, so
+        -- it keeps a real floor). A level-20 mana target exactly meets it.
+        name = "Divine Spirit rank 1's own floor (20) is exactly met at level 20",
         player = { knownSpellNames = { "Divine Spirit" }, auras = { "Divine Spirit" } },
         target = { name = "Low Level Target", level = 20, powerType = "mana" },
         expect = { auraName = "Divine Spirit", unit = "target", spellRank = 1 },
+    },
+    {
+        -- One level below that floor, even rank 1 is suppressed -- Divine Spirit has
+        -- no lower rank to fall back to.
+        name = "Divine Spirit: target below rank 1's own floor gets no suggestion",
+        player = { knownSpellNames = { "Divine Spirit" }, auras = { "Divine Spirit" } },
+        target = { name = "Too Low Target", level = 19, powerType = "mana" },
+        expect = nil,
     },
     {
         name = "known Prayer of Spirit always wins over single-target rank, cast on player",
@@ -64,8 +74,8 @@ return {
         expect = { auraName = "Inner Fire", unit = "player" },
     },
     {
-        -- Thresholds corrected 2026-12-08: rank 3's floor is 42 (rank 2's learn
-        -- level), so a level-50 target qualifies for rank 3.
+        -- Thresholds corrected 2026-12-08: rank 3 (learned at 56) floors at
+        -- 56-10=46, so a level-50 target qualifies for rank 3.
         name = "Shadow Protection downranking: level-50 target gets rank 3",
         player = { knownSpellNames = { "Shadow Protection" }, auras = { "Shadow Protection" } },
         target = { name = "Mid Level Target", level = 50 },

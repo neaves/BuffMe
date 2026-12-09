@@ -1,16 +1,16 @@
 -- Druid: Mark of the Wild/Gift of the Wild, Thorns.
 -- See priest.lua's note on the groupCast/minTargetLevel gap -- Gift of the Wild hits
--- the same gap. Thorns hits a related, broader version of the same gap: ANY entry
--- with no `spellRank` field at all (not just groupCast ones) skips the minTargetLevel
--- check entirely in `IsBestRankFor` (`if not entry.spellRank then return true end` is
--- the function's first line) -- so Thorns' own `minTargetLevel = 6` is never actually
--- enforced. Asserted below as current behavior, not as correct behavior.
+-- the same gap (IsBestRankFor short-circuits `true` for any entry with no `spellRank`
+-- field, before ever checking `minTargetLevel`). Thorns is a SEPARATE, non-bug case:
+-- its own learn level (6) minus 10 goes negative, so it has no `minTargetLevel` field
+-- at all in SpellDB.lua by design (see the 2026-12-08 minTargetLevel-formula
+-- correction) -- it's genuinely floor-less, not a bug being silently ignored.
 local presets = dofile("Tests/cases/presets.lua")
 
 return {
     {
-        -- Thresholds corrected 2026-12-08: rank 4's floor is 20 (rank 3's learn
-        -- level), so a level-25 target qualifies for rank 4.
+        -- Thresholds corrected 2026-12-08: rank 4 (learned at 30) floors at
+        -- 30-10=20, so a level-25 target qualifies for rank 4.
         name = "Mark of the Wild downranking: level-25 target gets rank 4",
         player = { knownSpellNames = { "Mark of the Wild" }, auras = { "Mark of the Wild" } },
         target = { name = "Mid Level Target", level = 25 },
@@ -29,7 +29,7 @@ return {
         expect = { auraName = "Thorns", unit = "target" },
     },
     {
-        name = "Thorns: minTargetLevel=6 is NOT enforced (no spellRank field) -- documents the gap",
+        name = "Thorns has no floor (own learn level 6 minus 10 is negative) -- works on any level",
         player = { knownSpellNames = presets.DRUID_THORNS, auras = { "Thorns" } },
         target = { name = "Very Low Level Target", level = 5 },
         expect = { auraName = "Thorns", unit = "target" },

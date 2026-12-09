@@ -79,20 +79,22 @@ return {
         expect = nil,
     },
     {
-        -- CORRECTED 2026-12-08 (real minTargetLevel data, see SpellDB.lua's own
-        -- comment): a rank's floor is the PREVIOUS rank's learn level, not its own --
-        -- rank 2's floor is 4 (rank 1's learn level), so a level-10 target qualifies
-        -- for rank 2, not rank 1.
+        -- CORRECTED 2026-12-08 (real minTargetLevel formula, see SpellDB.lua's own
+        -- comment): a rank's floor is ITS OWN learn level minus 10 -- rank 2
+        -- (learned at 12) floors at 2, so a level-10 target qualifies for rank 2,
+        -- not rank 1.
         name = "downranking: level-10 target gets Blessing of Might rank 2 (not rank 3)",
         player = { knownSpellNames = { "Blessing of Might" }, auras = { "Blessing of Might" } },
         target = { name = "Low Level Target", level = 10 },
         expect = { auraName = "Blessing of Might", unit = "target", spellRank = 2 },
     },
     {
-        -- Rank 1 has NO floor (no previous rank to inherit one from) -- it is never
-        -- suppressed, confirmed live (user could always cast the lowest rank). A
-        -- level-1 target still gets rank 1, not "no suggestion".
-        name = "rank 1 has no floor: even a level-1 target gets Blessing of Might rank 1",
+        -- Rank 1 (learned at 4) floors at 4-10=-6, i.e. no floor at all -- it is
+        -- never suppressed, confirmed live (user could always cast the lowest
+        -- rank). A level-1 target still gets rank 1, not "no suggestion". (Not
+        -- every spell's rank 1 is floor-less this way -- e.g. Divine Spirit's rank
+        -- 1 is learned at 30, so 30-10=20 is a real floor -- see priest.lua.)
+        name = "rank 1's own floor goes negative: even a level-1 target gets Blessing of Might rank 1",
         player = { knownSpellNames = { "Blessing of Might" }, auras = { "Blessing of Might" } },
         target = { name = "Minimum Level Target", level = 1 },
         expect = { auraName = "Blessing of Might", unit = "target", spellRank = 1 },

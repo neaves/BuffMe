@@ -117,8 +117,16 @@ end
 local trivialTargets = {}
 
 -- true if `unit` was rejected with "Can't target trivial" this session.
+-- CONFIRMED (2026-12-09, in-game error, both in and out of combat):
+-- "attempted to index a table that cannot be indexed with secret keys" --
+-- UnitGUID("target") can return a Secret Value (same wall documented elsewhere in this
+-- file for UnitExists/UnitIsPlayer/etc. on non-party-literal tokens), and using one
+-- directly as a table key (trivialTargets[guid]) throws immediately, unlike the
+-- boolean-test error BuffMe_SafeBool was originally written for -- it's still the
+-- right guard (it unconditionally nils out any secret value, not just boolean ones),
+-- it just wasn't applied here yet.
 function BuffMe_IsTrivialTarget(unit)
-    local guid = unit and UnitGUID(unit)
+    local guid = unit and BuffMe_SafeBool(UnitGUID(unit))
     return guid ~= nil and trivialTargets[guid] or false
 end
 
@@ -129,7 +137,9 @@ local function GUIDToUnit(guid)
     for _, u in ipairs(BuffMe_GetTrackedUnits()) do
         if UnitGUID(u) == guid then return u end
     end
-    if BuffMe_SafeBool(UnitExists("target")) and UnitGUID("target") == guid then return "target" end
+    -- Same Secret-Value guard as BuffMe_IsTrivialTarget above -- "target" is a
+    -- non-party-literal token, so UnitGUID("target") can come back secret.
+    if BuffMe_SafeBool(UnitExists("target")) and BuffMe_SafeBool(UnitGUID("target")) == guid then return "target" end
 end
 
 -- pendingCast anchors every CLEU-replacement heuristic below to "a cast the player just
@@ -671,7 +681,11 @@ local function ResolvePendingCastOnUnit(unit, auraName)
         BuffMe_RecordLastCast(tg, unitName, sid)
     end
 
-    local destGUID = UnitGUID(unit)
+    -- Secret-Value guard (2026-12-09, see BuffMe_IsTrivialTarget's comment above) --
+    -- `unit` here can be "target", so UnitGUID(unit) can come back secret; destGUID
+    -- ends up as a table key inside AccumulateGroupCast, which would throw the same
+    -- "cannot be indexed with secret keys" error BuffMe_IsTrivialTarget hit.
+    local destGUID = BuffMe_SafeBool(UnitGUID(unit))
     if destGUID then
         AccumulateGroupCast(sid, pending.name, destGUID, UnitGUID("player"), pending.instanceId)
     end
@@ -1028,7 +1042,10 @@ frame:SetScript("OnEvent", function(self, event, ...)
         elseif lastCastAttempt and IsTrivialTargetError(msg) then
             -- Per-target, not per-spell — any buff would bounce the same way. Exclude the
             -- unit (by GUID) from candidacy for the rest of this session; never persisted.
-            local guid = UnitGUID(lastCastAttempt.unit)
+            -- Secret-Value guard (2026-12-09, see BuffMe_IsTrivialTarget's comment) --
+            -- lastCastAttempt.unit can be "target", so UnitGUID can come back secret;
+            -- it's used as a trivialTargets table key just below.
+            local guid = BuffMe_SafeBool(UnitGUID(lastCastAttempt.unit))
             if guid then
                 trivialTargets[guid] = true
                 BuffMe_Debug("Marked trivial/unreachable target this session: \"" ..
